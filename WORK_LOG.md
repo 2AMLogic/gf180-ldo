@@ -6,6 +6,11 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 
+### 2026-11-28
+
+- **Issue #912** (closed): Split sim/tests/test_harness.py: move harness.report suites into test_report.py
+- **PR #913**: test(sim): move harness.report suites into test_report.py
+
 ### 2026-11-26
 
 - **Issue #905** (closed): soft-start loop-gain cross-check crashes on a grid that shares no point with its reference
