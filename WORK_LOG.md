@@ -6,8 +6,12 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 
+## Entries
+
 ### 2026-11-30
 
+- **Issue #873** (closed): Resync installed Loom so large defaults no longer abort create-pr.sh with exit 126
+- **PR #897**: fix(sim): use canonical corner IDs in shell sweep writers
 - **Issue #888** (closed): Shell drivers still name corner logs with the caller's literal temperature spelling
 - **PR #911**: chore: resync installed Loom surfaces
 
@@ -554,14 +558,4 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 - **PR #341**: spec: ratify DR-0026 per operator review, correct header (#261)
 - **Issue #303** (closed): PR #267 / DR-0028's branch-supply gating costs 5-7 dB of PSRR at the two corners the ratified row already fails
 - **Issue #261** (closed): process: PR #258 (DR-0026 proposal) merged without the loom:operator human-approval gate every prior DR-ratification PR received
-
-### 2026-09-30
-
-- **PR #340**: feat: let handover_t15.py grade an arbitrary --dut-netlist, gated on --no-write
-- **PR #338**: spec: the soft-start branch standing current comes back at the ramp ceiling, not at the branches (DR-0036)
-- **PR #297**: layout: draw the feedback divider, and make an inapplicable LVS negative control a hard error
-- **PR #171**: fix(ratification): remove unwrapped private-repo reference from market-key/SKILL.md
-- **Issue #339** (closed): sim harness: soft-start's hand-over and transient drivers have no --dut-netlist override, so an A/B of the injection element needs a dirty design/ tree
-- **Issue #287** (closed): [Parent #173] Lay out the current-limit and soft-start blocks as DRC/LVS-clean cells
-- **Issue #286** (closed): [Parent #173] Lay out the feedback divider, and give drclvs.py LVS negative controls that work on an all-passive cell
 
