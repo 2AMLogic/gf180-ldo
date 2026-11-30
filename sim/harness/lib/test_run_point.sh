@@ -11,7 +11,7 @@
 # sim/current-limit/corners/20260816-080440-8e105a0/ff_-40c_3.63v.log --
 # append-only, not read by this script, just cited for provenance). Wired
 # into sim/selftest.sh's unit-test stage so CI exercises it on every
-# push/PR without a PDK, mirroring sim/tests/test_harness.py's
+# push/PR without a PDK, mirroring sim/tests/test_runner.py's
 # RunPointLadderGateTests / RunNgspiceDeckLadderGateTests (issue #310).
 #
 # Deliberately does NOT hand-port the ladder-exhaustion / transient-
