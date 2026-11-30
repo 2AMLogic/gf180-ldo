@@ -2,6 +2,16 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-09-30
+
+- **PR #340**: feat: let handover_t15.py grade an arbitrary --dut-netlist, gated on --no-write
+- **PR #338**: spec: the soft-start branch standing current comes back at the ramp ceiling, not at the branches (DR-0036)
+- **PR #297**: layout: draw the feedback divider, and make an inapplicable LVS negative control a hard error
+- **PR #171**: fix(ratification): remove unwrapped private-repo reference from market-key/SKILL.md
+- **Issue #339** (closed): sim harness: soft-start's hand-over and transient drivers have no --dut-netlist override, so an A/B of the injection element needs a dirty design/ tree
+- **Issue #287** (closed): [Parent #173] Lay out the current-limit and soft-start blocks as DRC/LVS-clean cells
+- **Issue #286** (closed): [Parent #173] Lay out the feedback divider, and give drclvs.py LVS negative controls that work on an all-passive cell
+
 ### 2026-09-25
 
 - **PR #337**: layout(#335): align floorplan §8.3 to DR-0030's updated margin

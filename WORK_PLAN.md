@@ -1,12 +1,12 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-11-27T01:53:54Z (snapshot; compare against live labels)_
+_Generated: 2026-11-30T20:25:56Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
-Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a human merge decision is missing.
+Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#875**: chore(loom): resync installed Loom to v0.20.37
+_None._
 
 ## Very Important
 
@@ -23,9 +23,16 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a h
 
 ## Ready
 
-Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues closed by an open `loom:pr` PR (listed under Approved).
+Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#312**: error_amp mixes ppolyf_u_1k and ppolyf_u_3k, which gf180mcu cannot build on one die — DR-0033 needs amending (blocks #284)
+- **#901**: Pin ngspice phrase checks to two committed corner logs
+- **#909**: Share the DR-0044 driver-routing contract tests across the four routing test suites
+
+## Issues with Open PRs (Not Dispatchable)
+
+`loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
+
+- **#312**: error_amp mixes ppolyf_u_1k and ppolyf_u_3k, which gf180mcu cannot build on one die — DR-0033 needs amending (blocks #284) — open PR #347 (held)
 
 ## In Progress
 
@@ -34,21 +41,19 @@ Issues currently being built (`loom:building`).
 - **#302**: soft-start: make the FB-injection element's settled residual supply-independent, so the ratified 50 dB PSRR row closes (DR-0031 / T8)
 - **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin)
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR
-- **#873**: Resync installed Loom so large defaults no longer abort create-pr.sh with exit 126
-- **#888**: Shell drivers still name corner logs with the caller's literal temperature spelling
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#795**: docs: submit the VREF servo evidence for ratification review *(held)*
+- **#919**: chore(loom): resync installed Loom to v0.20.59
 
 ## Approved (Awaiting Merge)
 
-PRs that passed review and are queued for Champion auto-merge (`loom:pr`).
+PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#875**: chore(loom): resync installed Loom to v0.20.37 *(held)*
-- **#897**: fix(sim): use canonical corner IDs in shell sweep writers
+_None._
 
 ## Proposed
 
@@ -71,8 +76,6 @@ Issues carrying `loom:curated`.
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR *(curated)*
 - **#786**: T1 item 7 groundwork: `klt pex` schematic-vs-extracted delta on `pass_array` (dropout and on-resistance), ahead of the full post-layout re-run *(curated)* *(held)*
 - **#793**: Place the Doctor run for PR #791 on a batch-enabled worker *(curated)* *(held)*
-- **#873**: Resync installed Loom so large defaults no longer abort create-pr.sh with exit 126 *(curated)*
-- **#888**: Shell drivers still name corner logs with the caller's literal temperature spelling *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -87,14 +90,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/merge-pending) | 1 |
-| In Progress (`loom:building`) | 5 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 2 |
-| Curated | 19 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
+| In Progress (`loom:building`) | 3 |
+| Held, no other bucket | 12 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 17 |
 | Architect / Hermit proposals | 2 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
