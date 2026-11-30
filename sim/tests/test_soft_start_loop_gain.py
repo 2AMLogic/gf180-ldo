@@ -8,7 +8,8 @@ parts of ``sim/soft-start-loop-gain/testbench/`` that decide whether a number
 becomes a claim in an evidence record -- the landing rule, the derived
 injection current, the netlist transforms, the ``device``/``binj`` variant
 A/B, the deck template's substitution, the hand-over metrics, the ``klt sim``
-batch front end, and the fact that the margin semantics are *imported* from
+batch front end, the anchor cross-check's treatment of an infinite gain
+margin, and the fact that the margin semantics are *imported* from
 ``sim/harness/loop_margin.py`` (the same single source
 ``sim/loop-stability/`` reads) rather than re-implemented.
 
@@ -30,7 +31,10 @@ selftest, which needs ngspice. Nothing here does: no PDK, no simulator.
 
 from __future__ import annotations
 
+import contextlib
+import csv
 import difflib
+import io
 import math
 import re
 import sys
@@ -48,6 +52,7 @@ sys.path.insert(0, str(_TB))
 import netlist_variants as nv  # noqa: E402
 from harness import klt_grid  # noqa: E402
 from harness import loop_margin  # noqa: E402
+from harness import record_compare  # noqa: E402
 from harness.deck import TOKEN_RE  # noqa: E402
 from harness.loader import load_script  # noqa: E402
 
@@ -95,6 +100,22 @@ def row(**kw) -> "sweep.Row":
     )
     base.update(kw)
     return sweep.Row(**base)
+
+
+def anchor_deltas(*pairs: tuple[float, float]) -> list[tuple]:
+    """`compare_anchor` over (anchor gain margin, reference gain margin) pairs.
+
+    `inf` on either side is that sweep's "no -180 deg crossing in band".
+    Each pair gets its own corner so the points stay distinct.
+    """
+    rows = [row(corner_id=f"c{i}_27c_3.30v", phase="anchor", ssr_cmd="free",
+                f180_hz=None if math.isinf(a) else 1e6,
+                gain_at_f180_db=None if math.isinf(a) else -a)
+            for i, (a, _) in enumerate(pairs)]
+    other = {(r.corner_id, r.ceff_f, r.esr_ohm):
+             {"vout_v": 1.8, "f0_hz": 1e5, "pm_deg": 60.0, "gm_db": g}
+             for r, (_, g) in zip(rows, pairs)}
+    return sweep.compare_anchor(rows, other)
 
 
 class TestMarginSemanticsAreNotForked(unittest.TestCase):
@@ -782,10 +803,317 @@ class TestCrossCheckTolerance(unittest.TestCase):
 
     def test_a_delta_inside_the_budget_agrees_and_outside_it_does_not(self):
         def d(pm):
-            return (None, {"pm_deg": 0.0}, pm, 0.0, 0.0)
+            return (row(phase="anchor"), {"pm_deg": 0.0}, pm, 0.0, 0.0, False)
         self.assertTrue(sweep.xcheck_verdict([d(1.9)])[0])
         self.assertFalse(sweep.xcheck_verdict([d(2.1)])[0])
         self.assertFalse(sweep.xcheck_verdict([])[0])
+
+
+class TestCrossCheckEmptyJoin(unittest.TestCase):
+    """An attempted comparison that shares no point is reported, not crashed on or dropped (#905)."""
+
+    HERE_LABEL = "Same host, same session, same ngspice binary"
+    COMMITTED_LABEL = "Against the committed record `20260906-071437-fff0bf0`"
+    COMMITTED_HEAD = "`20260906-071437-fff0bf0`, compared above"
+    HERE_CLAIM = "is a stronger check than either"
+
+    def anchor(self, ceff_f: float) -> "sweep.Row":
+        return row(corner_id="ff_-40c_2.97v", corner="ff", temp_c=-40.0,
+                   vin_v=2.97, iload_a=sweep.RATED_LOAD_A, ceff_f=ceff_f,
+                   esr_ohm=0.001, f0_hz=1e5, phase_at_f0_deg=-121.0,
+                   f180_hz=5e6, gain_at_f180_db=-10.0, phase="anchor",
+                   ssr_cmd="free", load_model="ideal-sink-50mA",
+                   rload_ohm=sweep.OPEN_LOAD_OHM)
+
+    @staticmethod
+    def reference() -> dict:
+        return {("ff_-40c_2.97v", 1e-6, 0.001):
+                {"vout_v": 1.8, "f0_hz": 1e5, "pm_deg": 60.0, "gm_db": 10.0}}
+
+    def join(self, ceff_f: float) -> list:
+        return sweep.compare_anchor([self.anchor(ceff_f)], self.reference())
+
+    @staticmethod
+    def console(label: str, deltas: list) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sweep.print_xcheck(label, sweep.xcheck_verdict(deltas))
+        return out.getvalue()
+
+    @staticmethod
+    def section(**xcheck) -> str:
+        for key in ("here", "committed"):
+            if key in xcheck:
+                xcheck[f"{key}_verdict"] = sweep.xcheck_verdict(xcheck[key])
+        return sweep.record.xcheck_section(xcheck)
+
+    def test_both_console_call_sites_go_through_the_one_formatter(self):
+        src = (_TB / "sweep.py").read_text()
+        self.assertIn('print_xcheck("same-host re-run", xcheck["here_verdict"])', src)
+        self.assertIn('print_xcheck("committed record", xcheck["committed_verdict"])', src)
+        self.assertEqual(src.count("{wpm:.3f}"), 1)
+
+    def test_an_anchor_off_the_reference_grid_joins_nothing_and_one_on_it_joins_one(self):
+        self.assertEqual(self.join(2.2e-6), [])
+        self.assertEqual(len(self.join(1e-6)), 1)
+
+    def test_two_empty_comparisons_each_say_so_on_the_console(self):
+        for label in ("same-host re-run", "committed record"):
+            with self.subTest(label=label):
+                line = self.console(label, self.join(2.2e-6))
+                self.assertIn(f"  {label} : 0 shared points", line)
+                self.assertNotIn("AGREES", line)
+                self.assertNotIn("worst |dPM|", line)
+
+    def test_two_empty_comparisons_each_say_so_in_the_record(self):
+        md = self.section(here=self.join(2.2e-6), committed=self.join(2.2e-6))
+        self.assertEqual(md.count("0 shared points"), 2)
+        self.assertIn("produced no shared points", md)
+        for label in (self.HERE_LABEL, self.COMMITTED_LABEL):
+            with self.subTest(label=label):
+                self.assertIn(f"**{label}** -- **0 shared points**", md)
+        self.assertNotIn("AGREES", md)
+        self.assertNotIn("worst |dPM|", md)
+        self.assertNotIn(self.COMMITTED_HEAD, md)
+        self.assertNotIn(self.HERE_CLAIM, md)
+
+    def test_one_matching_reference_keeps_its_count_deltas_and_verdict_on_the_console(self):
+        line = self.console("committed record", self.join(1e-6))
+        self.assertIn("  committed record : 1 shared points, worst |dPM| 1.000 deg, "
+                      "|dGM| 0.000 dB, |df0| 0.000%, 0 GM crossing mismatches -> AGREES", line)
+        other = self.console("same-host re-run", self.join(2.2e-6))
+        self.assertIn("  same-host re-run : 0 shared points", other)
+        self.assertNotIn("AGREES", other)
+
+    def test_one_matching_reference_keeps_its_count_deltas_and_verdict_in_the_record(self):
+        md = self.section(here=self.join(2.2e-6), committed=self.join(1e-6))
+        self.assertIn(f"**{self.COMMITTED_LABEL}** -- 1 shared (corner, C_eff, "
+                      "ESR) points at 50 mA:", md)
+        self.assertIn("- worst |dPM| **1.000 deg**", md)
+        self.assertIn("- **verdict: AGREES**", md)
+        self.assertEqual(md.count("0 shared points"), 1)
+        self.assertIn(f"**{self.HERE_LABEL}** -- **0 shared points**", md)
+        self.assertIn(self.COMMITTED_HEAD, md)
+        self.assertNotIn(self.HERE_CLAIM, md)
+
+    def test_the_record_conclusion_claims_only_the_comparisons_that_yielded_evidence(self):
+        empty, matched = self.join(2.2e-6), self.join(1e-6)
+        both = self.section(here=matched, committed=matched)
+        self.assertIn(self.COMMITTED_HEAD + "; and the same-host re-run", both)
+        self.assertIn(self.HERE_CLAIM, both)
+        only_committed = self.section(error="the re-run produced no ROW lines",
+                                      committed=matched)
+        self.assertIn(self.COMMITTED_HEAD + ".", only_committed)
+        self.assertNotIn(self.HERE_CLAIM, only_committed)
+        only_here = self.section(here=matched)
+        self.assertNotIn("compared above", only_here)
+        self.assertIn(self.HERE_CLAIM, only_here)
+        neither = self.section(error="the re-run produced no ROW lines",
+                               committed=empty)
+        self.assertNotIn("compared above", neither)
+        self.assertNotIn(self.HERE_CLAIM, neither)
+
+    def test_a_same_host_error_beside_an_attempted_committed_comparison(self):
+        md = self.section(error="the re-run produced no ROW lines",
+                          committed=self.join(2.2e-6))
+        self.assertIn("The same-host re-run could not be made: the re-run "
+                      "produced no ROW lines.", md)
+        self.assertNotIn(self.HERE_LABEL, md)
+        self.assertEqual(md.count("0 shared points"), 1)
+        self.assertIn(f"**{self.COMMITTED_LABEL}** -- **0 shared points**", md)
+
+    def test_a_skipped_cross_check_still_says_not_run(self):
+        md = self.section(skipped=True)
+        self.assertIn("**Not run** (`--skip-crosscheck`, or no anchor phase in "
+                      "this run)", md)
+        self.assertNotIn("0 shared points", md)
+
+    def test_a_missing_committed_matrix_still_says_nothing_about_it(self):
+        for xcheck in ({"here": self.join(1e-6)},
+                       {"error": "the re-run produced no ROW lines"}):
+            with self.subTest(xcheck=list(xcheck)):
+                md = self.section(**xcheck)
+                self.assertNotIn(self.COMMITTED_LABEL, md)
+                self.assertNotIn("0 shared points", md)
+                self.assertNotIn("produced no shared points", md)
+                self.assertNotIn(self.COMMITTED_HEAD, md)
+
+
+class TestAnchorGainMarginDelta(unittest.TestCase):
+    """The anchor's gain-margin comparison against a margin of `inf` (#900).
+
+    `inf` means that sweep found no -180 deg crossing in band. Two of them
+    agree; one against a finite margin is a different loop, with no dB delta
+    at all. The comparison used to drop every pair containing `inf` and
+    report the maximum of the rest as 0 dB -- so a 9 dB margin against
+    `inf`, in either direction, came out AGREES.
+    """
+
+    def test_the_gain_margin_delta_is_the_shared_record_compare_delta(self):
+        self.assertIs(sweep.delta, record_compare.delta)
+        self.assertEqual(anchor_deltas((9.0, 12.0))[0][3], -3.0)
+        self.assertEqual(anchor_deltas((12.0, 11.5))[0][3], 0.5)
+
+    def test_ordinary_finite_pairs_are_judged_by_the_db_budget(self):
+        self.assertFalse(sweep.xcheck_verdict(anchor_deltas((9.0, 12.0)))[0])
+        self.assertTrue(sweep.xcheck_verdict(anchor_deltas((12.0, 11.5)))[0])
+
+    def test_two_infinite_margins_are_zero_db_apart_and_agree(self):
+        ok, _wpm, wgm, _wf0, n, mism = sweep.xcheck_verdict(
+            anchor_deltas((math.inf, math.inf)))
+        self.assertEqual((ok, wgm, n, mism), (True, 0.0, 1, []))
+
+    def test_a_finite_margin_against_infinity_disagrees_in_either_direction(self):
+        for anchor_gm, ref_gm in ((9.0, math.inf), (math.inf, 9.0)):
+            with self.subTest(anchor=anchor_gm, ref=ref_gm):
+                (d,) = anchor_deltas((anchor_gm, ref_gm))
+                ok, _wpm, wgm, _wf0, n, mism = sweep.xcheck_verdict([d])
+                self.assertIsNone(d[3])
+                self.assertEqual((ok, wgm, n), (False, 0.0, 1))
+                self.assertEqual(mism, [d])
+                here, there = (("9.00", "inf") if math.isinf(ref_gm)
+                               else ("inf", "9.00"))
+                self.assertEqual(sweep.gm_mismatch_at(d[0], d[1]["gm_db"]),
+                                 f"`c0_27c_3.30v` / 1uF_100mohm -- this record "
+                                 f"{here} dB, that one {there} dB")
+
+    def test_a_mixed_pair_disagrees_beside_a_finite_pair_within_tolerance(self):
+        d = anchor_deltas((9.0, math.inf), (12.0, 11.5))
+        ok, _wpm, wgm, _wf0, n, mism = sweep.xcheck_verdict(d)
+        self.assertEqual((ok, wgm, n), (False, 0.5, 2))
+        self.assertEqual([x[0].corner_id for x in mism], ["c0_27c_3.30v"])
+
+
+class TestAnchorCrossingMismatchIsReported(unittest.TestCase):
+    """The console line and the record section both name the mismatch (#900)."""
+
+    MISMATCH_AT_C0 = "`c0_27c_3.30v` / 1uF_100mohm -- this record 9.00 dB, that one inf dB"
+
+    @staticmethod
+    def section(deltas):
+        return sweep.record.xcheck_section(
+            {"here": deltas, "here_verdict": sweep.xcheck_verdict(deltas)})
+
+    @staticmethod
+    def console(deltas):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sweep.print_xcheck("same-host re-run", sweep.xcheck_verdict(deltas))
+        return out.getvalue()
+
+    def test_the_console_names_the_mismatch_and_disagrees(self):
+        text = self.console(anchor_deltas((9.0, math.inf), (12.0, 11.5)))
+        self.assertIn("2 shared points", text)
+        self.assertIn("1 GM crossing mismatch -> DISAGREES", text)
+        self.assertIn(self.MISMATCH_AT_C0, text)
+        self.assertNotIn("-> AGREES", text)
+
+    def test_the_record_section_names_the_mismatch_and_disagrees(self):
+        md = self.section(anchor_deltas((9.0, math.inf), (12.0, 11.5)))
+        self.assertIn("**gain-margin crossing mismatch at 1 of 2 points**", md)
+        self.assertIn(self.MISMATCH_AT_C0, md)
+        self.assertIn("**verdict: DISAGREES**", md)
+        self.assertNotIn("**verdict: AGREES**", md)
+
+    def test_both_summaries_count_the_mismatches_when_there_are_none(self):
+        deltas = anchor_deltas((12.0, 11.5), (math.inf, math.inf))
+        self.assertIn("0 GM crossing mismatches -> AGREES", self.console(deltas))
+        md = self.section(deltas)
+        self.assertIn("gain-margin crossing mismatches: **0 of 2**", md)
+        self.assertIn("**verdict: AGREES**", md)
+        self.assertNotIn("DISAGREES", md)
+
+    def test_both_summaries_list_a_bounded_number_of_mismatches_and_count_the_rest(self):
+        n = sweep.XCHECK_MISMATCH_SHOWN + 2
+        deltas = anchor_deltas(*[(9.0, math.inf)] * n)
+        verdict = sweep.xcheck_verdict(deltas)
+        self.assertEqual(len(verdict[5]), n)
+        self.assertFalse(verdict[0])
+        md = self.section(deltas)
+        self.assertIn(f"**gain-margin crossing mismatch at {n} of {n} points**", md)
+        self.assertEqual(md.count("this record 9.00 dB"), sweep.XCHECK_MISMATCH_SHOWN)
+        self.assertIn(f"and {n - sweep.XCHECK_MISMATCH_SHOWN} more", md)
+        text = self.console(deltas)
+        self.assertEqual(text.count("this record 9.00 dB"), sweep.XCHECK_MISMATCH_SHOWN)
+        self.assertIn(f"and {n - sweep.XCHECK_MISMATCH_SHOWN} more", text)
+
+
+class TestCommittedRecordCrossCheckReplaysUnchanged(unittest.TestCase):
+    """Record `20260910-015601-2387ece` is the regression baseline (#900).
+
+    Its anchor cross-check is replayed through `compare_anchor` /
+    `xcheck_verdict` from what it committed: the anchor rows of its matrix
+    CSV, the same-host `sim/loop-stability/` re-run's `ROW` logs under
+    `corners/`, and the committed `20260906-071437-fff0bf0` matrix. No
+    simulator runs. The CSV stores PM and GM to two decimals, so the replayed
+    worst movements sit within 0.01 of the record's own (0.009 deg / 0.016 dB
+    and 0.726 deg / 0.252 dB, taken from unrounded values).
+    """
+
+    RECORD = "20260910-015601-2387ece"
+
+    @classmethod
+    def anchor_rows(cls) -> list:
+        def num(tok: str) -> float | None:
+            return None if tok == "" else float(tok)
+
+        rows = []
+        path = _TB.parent / "records" / f"{cls.RECORD}-matrix.csv"
+        with path.open(newline="") as fh:
+            for r in csv.DictReader(fh):
+                if (r["variant"], r["phase"]) != ("device", "anchor"):
+                    continue
+                pm, gm = num(r["phase_margin_deg"]), num(r["gain_margin_db"])
+                rows.append(row(
+                    corner_id=r["corner_id"], corner=r["process"],
+                    temp_c=float(r["temp_c"]), vin_v=float(r["vin_v"]),
+                    iload_a=float(r["iload_ma"]) * 1e-3,
+                    ceff_f=float(r["ceff_uf"]) * 1e-6, esr_ohm=float(r["esr_ohm"]),
+                    vout_v=float(r["vout_v"]), dcgain_db=float(r["dc_loop_gain_db"]),
+                    f0_hz=num(r["f_crossover_hz"]),
+                    phase_at_f0_deg=None if pm is None else pm - 180.0,
+                    f180_hz=num(r["f_180_hz"]),
+                    gain_at_f180_db=None if math.isinf(gm) else -gm,
+                    resurgence_db=num(r["resurgence_db"]),
+                    phase="anchor", ssr_cmd=r["ssr_cmd"], ssr_v=float(r["ssr_v"]),
+                    fb_v=float(r["fb_v"]), isup_a=float(r["isup_ma"]) * 1e-3,
+                    load_model=r["load_model"], rload_ohm=float(r["rload_ohm"])))
+        return rows
+
+    @classmethod
+    def same_host_rows(cls) -> dict:
+        """The re-run's ROW lines, as `run_loop_stability_here` reduces them."""
+        out = {}
+        for log in sorted((_TB.parent / "corners" / cls.RECORD
+                           / "loop-stability-rerun").glob("*.log")):
+            for line in log.read_text().splitlines():
+                if not line.startswith("ROW "):
+                    continue
+                f = loop_margin.parse_row_fields(line)
+                phase = loop_margin.parse_opt_float(f["phase_at_f0_deg"])
+                gain = loop_margin.parse_opt_float(f["gain_at_f180_db"])
+                out[(log.stem, float(f["ceff_f"]), float(f["esr_ohm"]))] = {
+                    "f0_hz": loop_margin.parse_opt_float(f["f0_hz"]),
+                    "pm_deg": None if phase is None else 180.0 + phase,
+                    "gm_db": math.inf if gain is None else -gain}
+        return out
+
+    def test_both_comparisons_still_agree_with_no_crossing_mismatch(self):
+        anchor = self.anchor_rows()
+        committed = sweep.read_committed_ls_matrix()
+        self.assertEqual(len(anchor), 620)
+        for label, other, n, wpm, wgm, wf0_pct in (
+            ("same host", self.same_host_rows(), 620, 0.013, 0.021, 0.044),
+            ("committed", committed, 496, 0.730, 0.250, 1.457),
+        ):
+            with self.subTest(label):
+                verdict = sweep.xcheck_verdict(sweep.compare_anchor(anchor, other))
+                ok, got_pm, got_gm, got_f0, got_n, mism = verdict
+                self.assertTrue(ok)
+                self.assertEqual((got_n, mism), (n, []))
+                self.assertAlmostEqual(got_pm, wpm, places=3)
+                self.assertAlmostEqual(got_gm, wgm, places=3)
+                self.assertAlmostEqual(100 * got_f0, wf0_pct, places=3)
 
 
 class TestPoleZeroFit(unittest.TestCase):
@@ -1320,7 +1648,7 @@ class TestRecordIsAppendOnly(unittest.TestCase):
 class TestSharedLocalGridFlags(unittest.TestCase):
     """The local-grid CLI block comes from ``harness.klt_grid`` (issue #621).
 
-    Static source checks live in ``test_harness.LocalGridCliTests``; this one
+    Static source checks live in ``test_cli.LocalGridCliTests``; this one
     drives the sweep's *real* parser, so a flag the dedup dropped or renamed
     fails here rather than at the top of someone's PVT run.
     """
@@ -1344,6 +1672,249 @@ class TestSharedLocalGridFlags(unittest.TestCase):
         for flag in ("--variants", "--phases", "--skip-crosscheck",
                      "--skip-handover", "--explore", "--ac-dec", "--author"):
             self.assertIn(flag, text)
+
+
+def gm_row(gm: float, **kw) -> "sweep.Row":
+    """A `row()` whose gain margin is `gm` dB.
+
+    `inf` is the sweep's own "no -180 deg crossing in band" (`Row.gm_db`):
+    the deck's `meas` found nothing, which is an empty `gain_at_f180_db`.
+    """
+    return row(f180_hz=None if math.isinf(gm) else 1e7,
+               gain_at_f180_db=None if math.isinf(gm) else -gm, **kw)
+
+
+def cells(line: str) -> list[str]:
+    """The cells of one rendered Markdown table row, stripped.
+
+    A row is read by position (`AB_N`, `AB_DPM`, `AB_AT`, `AB_DGM`: the
+    columns "n", "worst dPM", "at", "worst dGM"), so a test on it is a
+    statement about the table's shape as well as its text.
+    """
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+AB_N, AB_DPM, AB_AT, AB_DGM = 2, 3, 4, 5
+
+
+class TestAbGainMarginColumnCountsACrossingMismatch(unittest.TestCase):
+    """A -180 deg crossing only one variant has is reported, not dropped.
+
+    Issue #904. `ab_table` pairs every `device` row with the `binj` row at
+    the same (phase, ramp state, corner, C_eff, ESR). Making a -180 deg
+    crossing appear or disappear is the largest effect the injection element
+    can have on the gain margin, and the "worst dGM" cell used to drop such
+    a pair without a word: it showed the minimum over the pairs with two
+    finite margins, or `n/a` when there were none. The delta is now the
+    shared `record_compare.delta` -- two infinite margins are 0 dB apart,
+    one infinite against one finite is a crossing mismatch with no dB value
+    -- and the cell counts the mismatches beside the minimum whenever there
+    are any.
+    """
+
+    def gm_cell(self, *pairs: tuple[float, float]) -> str:
+        """The "worst dGM" cell over (device GM, binj GM) pairs.
+
+        Each pair gets its own ESR so the points stay distinct, and every
+        point has a measured phase margin.
+        """
+        rows = [gm_row(gm, variant=v, esr_ohm=0.1 * (i + 1))
+                for i, pair in enumerate(pairs)
+                for v, gm in zip(("device", "binj"), pair, strict=True)]
+        lines, _ = sweep.record.ab_table(rows)
+        self.assertEqual(len(lines), 3, lines)
+        return cells(lines[2])[AB_DGM]
+
+    def test_a_finite_pair_beside_a_crossing_mismatch_reports_both(self):
+        self.assertEqual(self.gm_cell((9.0, 12.0), (9.0, math.inf)),
+                         "-3.00 (1 crossing mismatch)")
+
+    def test_the_opposite_ordering_is_the_same_one_mismatch(self):
+        self.assertEqual(self.gm_cell((9.0, 12.0), (math.inf, 9.0)),
+                         "-3.00 (1 crossing mismatch)")
+
+    def test_an_all_mixed_bucket_reports_the_count_and_no_number(self):
+        self.assertEqual(self.gm_cell((9.0, math.inf), (math.inf, 9.0)),
+                         "*2 crossing mismatches*")
+
+    def test_a_lone_mixed_pair_is_identified_as_a_crossing_mismatch(self):
+        self.assertEqual(self.gm_cell((9.0, math.inf)),
+                         "*1 crossing mismatch*")
+        self.assertEqual(self.gm_cell((math.inf, 9.0)),
+                         "*1 crossing mismatch*")
+
+    def test_two_infinite_margins_are_zero_db_and_no_mismatch(self):
+        self.assertEqual(self.gm_cell((9.0, 12.0), (math.inf, math.inf)),
+                         "-3.00")
+        self.assertEqual(self.gm_cell((math.inf, math.inf)), "+0.00")
+
+    def test_two_infinite_margins_take_part_in_the_minimum(self):
+        self.assertEqual(self.gm_cell((12.0, 9.0), (math.inf, math.inf)),
+                         "+0.00")
+
+    def test_a_finite_only_bucket_is_unchanged(self):
+        self.assertEqual(self.gm_cell((9.0, 12.0), (9.0, 10.5)), "-3.00")
+        self.assertEqual(self.gm_cell((12.0, 9.0)), "+3.00")
+
+    def test_the_phase_margin_columns_keep_their_own_pairing_and_point(self):
+        rows = [
+            gm_row(9.0, variant="device", esr_ohm=0.1, phase_at_f0_deg=-114.0),
+            gm_row(12.0, variant="binj", esr_ohm=0.1, phase_at_f0_deg=-115.0),
+            gm_row(9.0, variant="device", esr_ohm=0.5, phase_at_f0_deg=-125.0,
+                   vout_v=0.901),
+            gm_row(math.inf, variant="binj", esr_ohm=0.5,
+                   phase_at_f0_deg=-122.0),
+        ]
+        lines, pairs = sweep.record.ab_table(rows)
+        c = cells(lines[2])
+        self.assertEqual(len(c), 8)
+        self.assertEqual(c[AB_N], "2")
+        self.assertEqual(c[AB_DPM], "**-3.00**")
+        self.assertEqual(c[AB_AT], "`tt_27c_3.30v` / 1uF_500mohm")
+        self.assertEqual(c[AB_DGM], "-3.00 (1 crossing mismatch)")
+        self.assertEqual(c[6], "+0.001")
+        self.assertEqual([p[3] for p in pairs], [-3.0, None])
+
+
+class TestAbGainMarginColumnWithoutAPairedPhaseMargin(unittest.TestCase):
+    """The row layout with no paired 0 dB crossing renders the gain margin.
+
+    Issue #904. At `V(SSR) = 0` the pass device is not conducting, so no
+    point there has a 0 dB crossing and the bucket takes the `*no paired
+    0 dB crossing*` layout. That layout used to exit before rendering the
+    gain-margin cell -- and it is the one bucket of the committed matrix
+    where the crossing mismatches are. The rows below are that bucket's:
+    its two mismatches, at 4.7 uF / 500 mOhm, and its infinite `binj`
+    margins that have no `device` mate.
+    """
+
+    ZERO_V = dict(phase="ramp", ssr_cmd="0", ssr_v=0.0, ceff_f=4.7e-6,
+                  esr_ohm=0.5, phase_at_f0_deg=None, f0_hz=None,
+                  dcgain_db=-150.0)
+
+    def pair_at(self, corner_id: str, device_gm: float,
+                binj_gm: float) -> tuple:
+        """The `device` row and the `binj` row of one pair at `corner_id`."""
+        return (gm_row(device_gm, variant="device", corner_id=corner_id,
+                       **self.ZERO_V),
+                gm_row(binj_gm, variant="binj", corner_id=corner_id,
+                       **self.ZERO_V))
+
+    def row_cells(self, *rows: "sweep.Row") -> list[str]:
+        lines, _ = sweep.record.ab_table(list(rows))
+        self.assertEqual(len(lines), 3, lines)
+        return cells(lines[2])
+
+    def test_the_gain_margin_stands_beside_the_absent_phase_margin(self):
+        c = self.row_cells(
+            *self.pair_at("fs_-40c_3.63v", 270.24, math.inf),
+            *self.pair_at("fs_27c_3.63v", 266.88, math.inf),
+            *self.pair_at("ff_27c_3.30v", 12.34, 15.66),
+        )
+        self.assertEqual(c[AB_N], "3")
+        self.assertEqual(c[AB_DPM], "*no paired 0 dB crossing*")
+        self.assertEqual(c[AB_AT], "-")
+        self.assertEqual(c[AB_DGM], "-3.32 (2 crossing mismatches)")
+
+    def test_a_lone_mixed_pair_without_phase_margin_is_still_identified(self):
+        c = self.row_cells(*self.pair_at("fs_-40c_3.63v", 270.24, math.inf))
+        self.assertEqual(c[AB_N], "1")
+        self.assertEqual(c[AB_DPM], "*no paired 0 dB crossing*")
+        self.assertEqual(c[AB_DGM], "*1 crossing mismatch*")
+
+    def test_an_unmatched_row_cannot_inflate_the_mismatch_count(self):
+        c = self.row_cells(
+            *self.pair_at("fs_-40c_3.63v", 270.24, math.inf),
+            gm_row(math.inf, variant="binj", corner_id="ff_-40c_3.63v",
+                   **{**self.ZERO_V, "ceff_f": 1e-6}),
+            gm_row(math.inf, variant="binj", corner_id="sf_-40c_3.63v",
+                   **self.ZERO_V),
+            gm_row(12.34, variant="device", corner_id="ff_27c_3.30v",
+                   **{**self.ZERO_V, "ceff_f": 1e-6}),
+        )
+        self.assertEqual(c[AB_N], "1")
+        self.assertEqual(c[AB_DPM], "*no paired 0 dB crossing*")
+        self.assertEqual(c[AB_DGM], "*1 crossing mismatch*")
+
+
+class TestCommittedZeroVoltRampBucket(unittest.TestCase):
+    """The A/B table of record `20260910-015601-2387ece`, replayed (#904).
+
+    That matrix has 440 matched device/binj pairs at `V(SSR) = 0` and no
+    paired 0 dB crossing among them, so the committed record prints a dash
+    in the gain-margin cell. Two of the pairs -- `binj` has no -180 deg
+    crossing in band where `device` has one, at `fs_-40c_3.63v` (270.24 dB)
+    and `fs_27c_3.63v` (266.88 dB), 4.7 uF / 500 mOhm -- are the crossing
+    mismatches, and the other 438 pairs have two finite margins. The matrix
+    CSV stores PM and GM to two decimals, so the replayed minimum is the
+    CSV's, not the sweep's unrounded one. `EXPECTED_DGM` is the gain-margin
+    cell of every bucket: the nine finite-only buckets print what they
+    printed before #904 and must keep printing it. No simulator runs;
+    nothing is written under `records/`.
+    """
+
+    RECORD = "20260910-015601-2387ece"
+    KEY_FIELDS = ("variant", "phase", "ssr_cmd", "corner_id", "ceff_uf",
+                  "esr_ohm")
+    EXPECTED_DGM = {
+        ("ramp", "0"): "-148.34 (2 crossing mismatches)",
+        ("ramp", "0.05"): "-4.08",
+        ("ramp", "0.15"): "-1.47",
+        ("ramp", "0.6"): "-0.22",
+        ("ramp", "1.15"): "+0.05",
+        ("ramp", "1.25"): "+0.00",
+        ("sink", "1.15"): "-0.30",
+        ("sink", "1.25"): "-0.30",
+        ("sink", "1.8"): "-0.16",
+        ("anchor", "free"): "-0.05",
+    }
+
+    @classmethod
+    def rows(cls) -> list:
+        """The committed matrix as `Row`s: `csv_row()` read back."""
+        out = []
+        matrix = record_compare.load(cls.RECORD, cls.KEY_FIELDS,
+                                     _TB.parent / "records")
+        for d in matrix.values():
+            num = record_compare.parse_num
+            pm, gm = num(d["phase_margin_deg"]), num(d["gain_margin_db"])
+            out.append(row(
+                corner_id=d["corner_id"], corner=d["process"],
+                temp_c=float(d["temp_c"]), vin_v=float(d["vin_v"]),
+                iload_a=float(d["iload_ma"]) * 1e-3,
+                ceff_f=float(d["ceff_uf"]) * 1e-6,
+                esr_ohm=float(d["esr_ohm"]),
+                vout_v=float(d["vout_v"]),
+                dcgain_db=float(d["dc_loop_gain_db"]),
+                f0_hz=num(d["f_crossover_hz"]),
+                phase_at_f0_deg=None if pm is None else pm - 180.0,
+                f180_hz=num(d["f_180_hz"]),
+                gain_at_f180_db=None if gm is None or math.isinf(gm) else -gm,
+                resurgence_db=num(d["resurgence_db"]),
+                variant=d["variant"], phase=d["phase"],
+                ssr_cmd=d["ssr_cmd"], ssr_v=float(d["ssr_v"]),
+                fb_v=float(d["fb_v"]), isup_a=float(d["isup_ma"]) * 1e-3,
+                load_model=d["load_model"],
+                rload_ohm=float(d["rload_ohm"])))
+        return out
+
+    def table(self) -> list[str]:
+        lines, _ = sweep.record.ab_table(self.rows())
+        return lines
+
+    def test_the_zero_volt_bucket_names_both_mismatches(self):
+        by_bucket = {tuple(cells(l)[:2]): cells(l) for l in self.table()[2:]}
+        zero_v = by_bucket[("`ramp`", "0")]
+        self.assertEqual(zero_v[AB_N], "440")
+        self.assertEqual(zero_v[AB_DPM], "*no paired 0 dB crossing*")
+        self.assertEqual(zero_v[AB_AT], "-")
+        self.assertEqual(zero_v[AB_DGM], "-148.34 (2 crossing mismatches)")
+
+    def test_the_whole_gain_margin_column_of_the_committed_matrix(self):
+        got = {(c[0].strip("`"), c[1]): c[AB_DGM]
+               for c in map(cells, self.table()[2:])}
+        self.assertEqual(got, self.EXPECTED_DGM)
+
 
 class TestRenderRecordSmoke(unittest.TestCase):
     """`render_record` renders a whole record from fabricated inputs (#658).
@@ -1373,7 +1944,7 @@ class TestRenderRecordSmoke(unittest.TestCase):
     PDK_BULLET = "- PDK: gf180mcuD @ open_pdks `unittest`"
 
     def _render(self, klt_info=None, *, device_phases=(-120.0, -120.0),
-                curves=()) -> str:
+                curves=(), xcheck=None) -> str:
         # device/binj mates at the same (phase, ramp state, corner, C_eff,
         # ESR), so `ab_table` has pairs to tabulate and `handover_table` has
         # a two-state transfer at the tt corner. VOUT follows the intended
@@ -1413,8 +1984,15 @@ class TestRenderRecordSmoke(unittest.TestCase):
                 ceffs=[1e-6], esrs=[0.1], pdk=pdk,
                 prov={"commit": "abc1234", "short": "abc1234",
                       "branch": "unittest", "dirty": False},
-                args=args, xcheck={"skipped": True}, attribution=[],
-                seeded=(), curves=curves, klt_info=klt_info)
+                args=args,
+                xcheck={"skipped": True} if xcheck is None else xcheck,
+                attribution=[], seeded=(), curves=curves, klt_info=klt_info)
+
+    @staticmethod
+    def ab_rows(md: str) -> list[list[str]]:
+        """The data rows of the record's A/B table (section 3), as cells."""
+        after = md.split("worst dPM (deg) | at |", 1)[1]
+        return [cells(l) for l in after.split("\n\n", 1)[0].splitlines()[2:]]
 
     def test_provenance_and_handover_describe_the_measured_variants(self):
         md = self._render(curves=[ideal_curve("device", gm=4e-6), ideal_curve()])
@@ -1444,8 +2022,18 @@ class TestRenderRecordSmoke(unittest.TestCase):
     def test_no_paired_crossing_has_no_phase_margin_comparison(self):
         md = self._render(device_phases=(None, None))
         self.assertIn("no phase-margin comparison", md)
-        self.assertIn("no A/B delta is computed", md)
+        self.assertIn("no phase-margin delta is computed", md)
+        self.assertNotIn("no A/B delta is computed", md)
         self.assertIn("no paired 0 dB crossing", md)
+
+    def test_no_paired_crossing_still_tabulates_the_gain_margin(self):
+        # Neither variant has a -180 deg crossing in band at either state,
+        # which the A/B counts as 0 dB apart over every pair (#904).
+        rows = self.ab_rows(self._render(device_phases=(None, None)))
+        self.assertEqual(len(rows), 2)
+        for c in rows:
+            self.assertEqual(c[AB_DPM], "*no paired 0 dB crossing*")
+            self.assertEqual(c[AB_DGM], "+0.00")
 
     def test_no_klt_renders_the_environment_block_in_order(self):
         md = self._render()
@@ -1486,6 +2074,47 @@ class TestRenderRecordSmoke(unittest.TestCase):
         md = self._render()
         self.assertIn("wnflag=1", md)
         self.assertIn("model binning", md)
+
+    def test_an_empty_join_cross_check_renders_in_the_whole_record(self):
+        anchor = row(phase="anchor", ssr_cmd="free", ceff_f=2.2e-6)
+        reference = {(anchor.corner_id, 1e-6, anchor.esr_ohm):
+                     {"vout_v": 1.8, "f0_hz": 1e5, "pm_deg": 60.0, "gm_db": 10.0}}
+        empty = sweep.compare_anchor([anchor], reference)
+        self.assertEqual(empty, [])
+        verdict = sweep.xcheck_verdict(empty)
+        md = self._render(xcheck={"here": empty, "here_verdict": verdict,
+                                  "committed": empty, "committed_verdict": verdict})
+        self.assertEqual(md.count("0 shared points"), 2)
+        for label in ("Same host, same session, same ngspice binary",
+                      "Against the committed record `20260906-071437-fff0bf0`"):
+            self.assertIn(f"**{label}** -- **0 shared points**", md)
+
+    # Claims that are only true when the committed join has matches, or that
+    # state an outcome of the anchor check rather than its purpose.
+    OVERCLAIMS = ("*does* have shared points", "compared above",
+                  "**measures**\n  that this is so", "cross-checked against")
+
+    def _join_xcheck(self, ceff):
+        anchor = row(phase="anchor", ssr_cmd="free", ceff_f=ceff)
+        reference = {(anchor.corner_id, 1e-6, anchor.esr_ohm):
+                     {"vout_v": 1.8, "f0_hz": 1e5, "pm_deg": 60.0, "gm_db": 10.0}}
+        deltas = sweep.compare_anchor([anchor], reference)
+        verdict = sweep.xcheck_verdict(deltas)
+        return {"here": deltas, "here_verdict": verdict,
+                "committed": deltas, "committed_verdict": verdict}
+
+    def test_an_empty_join_record_makes_no_overlap_or_outcome_claims(self):
+        md = self._render(xcheck=self._join_xcheck(2.2e-6))
+        for claim in self.OVERCLAIMS:
+            with self.subTest(claim=claim):
+                self.assertNotIn(claim, md)
+        self.assertIn("no comparison with it\n  is claimed", md)
+
+    def test_a_matched_join_record_keeps_the_overlap_claim(self):
+        md = self._render(xcheck=self._join_xcheck(1e-6))
+        self.assertNotIn("0 shared points", md)
+        self.assertIn("shares points with", md)
+        self.assertIn("compared above", md)
 
 
 if __name__ == "__main__":

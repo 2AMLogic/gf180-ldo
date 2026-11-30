@@ -19,7 +19,9 @@ tolerances come from ``model.py``, loaded by path under its unique name
 through the same ``sys.modules.get`` guard ``sweep.py`` uses (see that
 module's docstring for why the guard exists); the margin helpers and bars
 come from ``harness.loop_margin`` directly (issue #630), exactly as the
-driver imports them.
+driver imports them; and the A/B's gain-margin delta is
+``harness.record_compare.delta`` (issue #904), the one rule for what a
+delta between two gain margins means.
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ from harness.loop_margin import (  # noqa: E402
     worst_of,
     worst_resurgence_of,
 )
+from harness.record_compare import delta  # noqa: E402
 from harness.report import (  # noqa: E402
     environment as harness_environment,
     environment_lines,
@@ -85,7 +88,9 @@ VREF_V = model.VREF_V
 XCHECK_F0_TOL_FRAC = model.XCHECK_F0_TOL_FRAC
 XCHECK_GM_TOL_DB = model.XCHECK_GM_TOL_DB
 XCHECK_PM_TOL_DEG = model.XCHECK_PM_TOL_DEG
+XCHECK_MISMATCH_SHOWN = model.XCHECK_MISMATCH_SHOWN
 _hz = model._hz
+gm_mismatch_at = model.gm_mismatch_at
 group = model.group
 key_of = model.key_of
 
@@ -125,7 +130,14 @@ def state_table(rows: list[Row]) -> list[str]:
 
 
 def ab_table(rows: list[Row]) -> tuple[list[str], list[tuple]]:
-    """device - binj, point for point, worst delta per (phase, ramp state)."""
+    """device - binj, point for point, worst delta per (phase, ramp state).
+
+    The phase-margin figures (``n``, ``worst dPM``, ``at``) are over the
+    pairs with a 0 dB crossing in both variants. The gain-margin figure is
+    over every pair of the bucket whatever the phase margins are, because a
+    -180 deg crossing that one variant has and the other lacks is not tied
+    to a 0 dB crossing; ``_ab_gm_cell`` renders it.
+    """
     by_key = {key_of(r): r for r in rows}
     pairs: list[tuple[Row, Row, float | None, float | None]] = []
     for r in rows:
@@ -137,8 +149,7 @@ def ab_table(rows: list[Row]) -> tuple[list[str], list[tuple]]:
             continue
         dpm = (None if r.pm_deg is None or mate.pm_deg is None
                else r.pm_deg - mate.pm_deg)
-        dgm = (None if math.isinf(r.gm_db) or math.isinf(mate.gm_db)
-               else r.gm_db - mate.gm_db)
+        dgm = delta(mate.gm_db, r.gm_db)
         pairs.append((r, mate, dpm, dgm))
 
     out = ["| phase | V(SSR) | n | worst dPM (deg) | at | worst dGM (dB) | dVOUT there (V) | dI_inj there (uA) |",
@@ -148,23 +159,46 @@ def ab_table(rows: list[Row]) -> tuple[list[str], list[tuple]]:
         buckets.setdefault((p[0].phase, p[0].ssr_cmd), []).append(p)
     for key in sorted(buckets, key=lambda k: _state_order(("", k[0], k[1]))):
         b = buckets[key]
+        gm_cell = _ab_gm_cell(b)
         measured = [p for p in b if p[2] is not None]
         if not measured:
             out.append(f"| `{key[0]}` | {key[1]} | {len(b)} | *no paired "
-                       f"0 dB crossing* | - | - | "
+                       f"0 dB crossing* | - | {gm_cell} | "
                        f"{b[0][0].vout_v - b[0][1].vout_v:+.4g} | "
                        f"{(b[0][0].iinj_a - b[0][1].iinj_a) * 1e6:+.3f} |")
             continue
         w = min(measured, key=lambda p: p[2])
-        wg = min((p for p in b if p[3] is not None), key=lambda p: p[3],
-                 default=None)
         out.append(
             f"| `{key[0]}` | {key[1]} | {len(measured)} | **{w[2]:+.2f}** | "
             f"`{w[0].corner_id}` / {w[0].cfg_id} | "
-            f"{'n/a' if wg is None else f'{wg[3]:+.2f}'} | "
+            f"{gm_cell} | "
             f"{w[0].vout_v - w[1].vout_v:+.4g} | "
             f"{(w[0].iinj_a - w[1].iinj_a) * 1e6:+.3f} |")
     return out, pairs
+
+
+def _ab_gm_cell(pairs: list[tuple]) -> str:
+    """The ``worst dGM`` cell of one A/B bucket (issue #904).
+
+    ``pairs`` are ``ab_table``'s ``(device, binj, dPM, dGM)`` tuples, whose
+    ``dGM`` is the shared ``record_compare.delta(binj.gm_db, device.gm_db)``:
+    two infinite gain margins are 0 dB apart, and a finite-against-infinite
+    pair -- one variant has a -180 deg crossing in band and the other does
+    not -- has no dB delta at all (``None``). The cell is the minimum signed
+    delta (``device`` minus ``binj``) over the comparable pairs, with the
+    count of crossing mismatches beside it whenever there are any; a pair
+    without a delta is counted, never dropped. When every pair is a
+    mismatch there is no number to print, and the cell says so rather than
+    showing a dash that reads as "not measured".
+    """
+    comparable = [p[3] for p in pairs if p[3] is not None]
+    n_mixed = len(pairs) - len(comparable)
+    mismatches = f"{n_mixed} crossing mismatch{'es' if n_mixed != 1 else ''}"
+    if not comparable:
+        return f"*{mismatches}*"
+    if n_mixed:
+        return f"{min(comparable):+.2f} ({mismatches})"
+    return f"{min(comparable):+.2f}"
 
 
 def handover_table(rows: list[Row], corner_id: str) -> list[str]:
@@ -399,6 +433,7 @@ def xcheck_section(xcheck: dict) -> str:
     if "error" in xcheck:
         lines.append(f"  The same-host re-run could not be made: "
                      f"{xcheck['error']}.\n")
+    compared: set[str] = set()
     for label, key, caveat in (
         ("Same host, same session, same ngspice binary", "here",
          "This comparison has **no toolchain term in it at all**: "
@@ -414,10 +449,17 @@ def xcheck_section(xcheck: dict) -> str:
          "reported for completeness, and the bar it is held to is #182's own "
          "~2 deg / ~1 dB movement class."),
     ):
-        deltas = xcheck.get(key)
-        if not deltas:
+        if key not in xcheck:
             continue
-        ok, wpm, wgm, wf0, n = xcheck[f"{key}_verdict"]
+        deltas = xcheck[key]
+        if not deltas:
+            lines.append(f"  **{label}** -- **0 shared points**: this grid "
+                         f"shares no (corner, C_eff, ESR) with the "
+                         f"cross-check, so neither a delta nor a verdict is "
+                         f"reported for this reference.\n")
+            continue
+        compared.add(key)
+        ok, wpm, wgm, wf0, n, mism = xcheck[f"{key}_verdict"]
         worst = max((d for d in deltas if d[2] is not None),
                     key=lambda d: abs(d[2]), default=None)
         lines.append(f"  **{label}** -- {n} shared "
@@ -429,36 +471,67 @@ def xcheck_section(xcheck: dict) -> str:
         lines.append(f"  - worst |df0/f0| **{100 * wf0:.3f}%** (budget "
                      f"{100 * XCHECK_F0_TOL_FRAC:g}%)")
         if worst is not None:
-            r, ref, dpm, _dgm, _df0 = worst
+            r, ref, dpm, _dgm, _df0, _xgm = worst
             ref_pm = ref["pm_deg"]
             ref_pm_s = "n/a" if ref_pm is None else f"{ref_pm:.2f}"
             lines.append(
                 f"  - largest single mover: `{r.corner_id}` / {r.cfg_id} -- "
                 f"this record {pm_str(r)} deg, that one {ref_pm_s} deg "
                 f"({dpm:+.3f} deg)")
+        lines.extend(xcheck_mismatch_lines(n, mism))
         lines.append(f"  - **verdict: {'AGREES' if ok else 'DISAGREES'}**")
         lines.append(f"\n  {caveat}\n")
+    if "committed" in compared:
+        reference = ("  The most recent loop-stability record that shares points with\n"
+                     "  this run is `20260906-071437-fff0bf0`, compared above")
+    else:
+        reference = ("  The loop-stability record this experiment's default grid is\n"
+                     "  built to overlap is `20260906-071437-fff0bf0`")
+        if "committed" in xcheck:
+            reference += ("; this run's join\n"
+                          "  against it produced no shared points, so no comparison with it\n"
+                          "  is claimed")
     lines.append(
-        f"  **Why the comparison is against `20260906-071437-fff0bf0` and not\n"
-        f"  against `{LS_DIAGNOSTIC_RECORD}`, which is `sim/loop-stability/`'s\n"
+        f"  **Why `20260906-071437-fff0bf0` is the reference instead of\n"
+        f"  `{LS_DIAGNOSTIC_RECORD}`, which is `sim/loop-stability/`'s\n"
         f"  latest record.** `{LS_DIAGNOSTIC_RECORD}` is a *diagnostic* record\n"
         f"  (issue #182's toolchain-provenance investigation): its own\n"
         f"  \"Netlist provenance\" field says **diagnostic -- no new full-matrix\n"
         f"  simulation**, it has no `-matrix.csv`, and its evidence is\n"
         f"  re-simulations of a single control point, `ff_125c_2.97v` at\n"
         f"  I_load = 1 mA / C_eff = 0.33 uF / ESR = 0.2 ohm. That point shares no\n"
-        f"  (load, C_eff) coordinate with this experiment, which measures the\n"
-        f"  rated 50 mA load at 1 uF and 4.7 uF because that is the operating\n"
-        f"  point `sim/soft-start/` runs and therefore the one the #191\n"
-        f"  regression is about. There is consequently **no shared grid point**\n"
-        f"  between the two records to compare, and the honest statement is that\n"
-        f"  this is a discrepancy of coverage, not of result. The most recent\n"
-        f"  loop-stability record that *does* have shared points is\n"
-        f"  `20260906-071437-fff0bf0`, compared above; and the same-host re-run\n"
-        f"  above is a stronger check than either, because it removes the\n"
-        f"  toolchain term `{LS_DIAGNOSTIC_RECORD}` exists to document.\n"
+        f"  (load, C_eff) coordinate with this experiment's default grid, which\n"
+        f"  is the rated 50 mA load at 1 uF and 4.7 uF because that is the\n"
+        f"  operating point `sim/soft-start/` runs and therefore the one the\n"
+        f"  #191 regression is about (the grid this run actually used is listed\n"
+        f"  under *Corner matrix run*). There is consequently **no shared grid\n"
+        f"  point** between the two records to compare, and the honest\n"
+        f"  statement is that this is a discrepancy of coverage, not of result.\n"
+        + reference
+        + ("; and the same-host re-run\n  above is a stronger check than "
+           "either, because it removes the\n  toolchain term "
+           f"`{LS_DIAGNOSTIC_RECORD}` exists to document"
+           if "here" in compared else "")
+        + ".\n"
     )
     return "\n".join(lines) + "\n"
+
+
+def xcheck_mismatch_lines(n: int, mism: list) -> list[str]:
+    """The gain-margin crossing-mismatch bullet of one anchor comparison."""
+    if not mism:
+        return [f"  - gain-margin crossing mismatches: **0 of {n}** (every shared "
+                "point has a -180 deg crossing in band on both sides or on neither)"]
+    return [
+        f"  - **gain-margin crossing mismatch at {len(mism)} of {n} points** -- "
+        "one sweep found a -180 deg crossing in band and the other did not. "
+        "Such a pair has no dB delta, so it stands outside the "
+        f"{XCHECK_GM_TOL_DB:g} dB budget whatever the finite deltas above say:\n",
+        *(f"    - {gm_mismatch_at(d[0], d[1]['gm_db'])}"
+          for d in mism[:XCHECK_MISMATCH_SHOWN]),
+        *((f"    - ... and {len(mism) - XCHECK_MISMATCH_SHOWN} more",)
+          if len(mism) > XCHECK_MISMATCH_SHOWN else ()),
+    ]
 
 
 def attribution_section(attribution: dict | None) -> str:
@@ -747,7 +820,10 @@ def render_record(*, record_id, rows, grid, ceffs, esrs, pdk, prov, args,
         headline = ("No state measured here has a 0 dB crossing on both sides "
                     "of the A/B, so this record makes no phase-margin "
                     "comparison between `device` and `binj`.")
-        ab_reading = "No point has a 0 dB crossing on both sides, so no A/B delta is computed."
+        ab_reading = ("No point has a 0 dB crossing on both sides, so no "
+                      "phase-margin delta is computed. The gain-margin column "
+                      "below covers every matched pair, with or without a "
+                      "0 dB crossing.")
 
     # The DC hand-over reading, also computed.
     dc_lines = []
@@ -870,8 +946,8 @@ def render_record(*, record_id, rows, grid, ceffs, esrs, pdk, prov, args,
   Each variant exposes the ramp node `SSR` through the `ldo_softstart` and
   `ldo_core` port lists and the `Xsoftstart` instance line. `SSR` is already a
   node of the cell, so promoting it to a port renames nothing and connects
-  nothing; the `anchor` phase leaves the new port unconnected and **measures**
-  that this is so (see the cross-check below). Nothing under `design/` is
+  nothing; the `anchor` phase leaves the new port unconnected so that the
+  cross-check below can test whether that is so. Nothing under `design/` is
   modified by this experiment. The netlist snapshots are linked below.
   The idealizations in the loop are the ones every other record here names:
   the deck's ideal 1.2 V `VREF` source (#174 / DR-0021) and `Fbias` inside
@@ -1011,7 +1087,8 @@ def render_record(*, record_id, rows, grid, ceffs, esrs, pdk, prov, args,
 {f'''  - Full {sum(len(c.points) for c in curves)}-point DC hand-over transfer,
     machine-readable:
     `sim/soft-start-loop-gain/records/{record_id}-handover.csv`''' if curves else '  - (no hand-over transfer in this run)'}
-  - The experiment this one is built from and cross-checked against:
+  - The experiment this one is built from, and the reference its anchor is
+    compared with when the join has matches (see above):
     `sim/loop-stability/` (record `20260906-071437-fff0bf0`, and the
     toolchain-provenance investigation `{LS_DIAGNOSTIC_RECORD}`)
   - The large-signal record this one exists to explain:

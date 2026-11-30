@@ -42,7 +42,9 @@ from harness.loop_margin import (  # noqa: E402
     VOUT_TOL_FRAC,
     fmt_esr,
     fmt_uf,
+    gm_str,
 )
+from harness.record_compare import fmt  # noqa: E402
 from harness.report import parse_row_fields as _harness_parse_row_fields  # noqa: E402
 
 VREF_V = 1.2                          # the deck's reference source
@@ -85,15 +87,21 @@ PHASES: dict[str, dict] = {
             "The hand-over points under sim/loop-stability's own load model "
             "(ideal DC current sink, infinite small-signal impedance -- the "
             "conservative choice), so these margins are directly comparable "
-            "with its records. 1.8 V is added here as a margin past `VREF` "
-            "where `Binj_ss`'s injection has fully decayed away in BOTH "
-            "variants (see the DC transfer in the record) -- pre-#231, when "
-            "`device` was the post-#195 device-level chain, this was the "
-            "point where specifically that chain's decay finished, later "
-            "than the ideal source's at 1.25 V; post-#231 both variants "
-            "release at the same `V(SSR)` and 1.8 V is kept only as a "
-            "conservative check that neither variant's injection has crept "
-            "back up"
+            "with its records. 1.8 V (`VREF` + 600 mV) is added here as a "
+            "sampled operating point: where an element's injection has "
+            "decayed away is a measured property of the netlist and of the "
+            "record that produced it, not something the choice of 1.8 V "
+            "asserts. In "
+            "`sim/soft-start-loop-gain/records/20260910-015601-2387ece.md` "
+            "(measured before #231, when `device` was the post-#195 "
+            "device-level chain) `I_inj` falls below 50 nA and stays there "
+            "at `V(SSR)` = 1.200 V in every corner for `binj`, the ideal "
+            "`Binj_ss` source, and at 1.250 V to 2.300 V -- never, in 2 of "
+            "63 corners -- for that record's `device` chain. Those "
+            "thresholds belong to that record and those two netlists. That "
+            "record predates the cascoded output mirror `device` has "
+            "carried since #246, so nothing it measured describes that "
+            "element"
         ),
     },
     # The settled state, with SSR not pinned at all: electrically the
@@ -178,9 +186,7 @@ SSR_POINT_LABEL = {
     0.6: "(a2) mid-ramp",
     1.15: "(b) VREF - 50 mV, just before the ideal element's hand-over",
     1.25: "(c) VREF + 50 mV, just after the ideal element's hand-over",
-    1.8: "(d) VREF + 600 mV, a conservative margin past BOTH variants' "
-         "hand-over (pre-#231 this was specifically past the device-level "
-         "chain's own, later, hand-over -- see `PHASES['sink']['why']`)",
+    1.8: "(d) VREF + 600 mV, a sampled operating point",
 }
 
 # --- landing rule -----------------------------------------------------------
@@ -219,6 +225,26 @@ VOUT_CEIL_V = VOUT_NOM_V + 0.18
 XCHECK_PM_TOL_DEG = 2.0
 XCHECK_GM_TOL_DB = 1.0
 XCHECK_F0_TOL_FRAC = 0.02
+XCHECK_MISMATCH_SHOWN = 6
+
+
+def gm_crossing_mismatch(anchor_gm: float, ref_gm: float) -> bool:
+    """Do the two sweeps disagree about whether the loop reaches -180 deg in band?
+
+    A gain margin of ``inf`` is a sweep saying it found no -180 deg crossing
+    in band (``Row.gm_db``). Two of those agree, which is why
+    ``record_compare.delta`` makes them 0 dB apart; one of those against a
+    finite margin is a different loop, with no dB delta at all (``delta``
+    returns ``None``), so the anchor cross-check carries the pair as a
+    mismatch rather than dropping it from the comparison (issue #900).
+    """
+    return math.isinf(anchor_gm) != math.isinf(ref_gm)
+
+
+def gm_mismatch_at(r: Row, ref_gm: float) -> str:
+    """One crossing mismatch, named by the coordinates the record uses."""
+    return (f"`{r.corner_id}` / {r.cfg_id} -- this record {gm_str(r)} dB, "
+            f"that one {fmt(ref_gm)} dB")
 
 # ---------------------------------------------------------------------------
 # one measured point
