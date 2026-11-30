@@ -251,6 +251,10 @@ class Routing(drt.RoutingContract, unittest.TestCase):
                 contextlib.redirect_stderr(self.stderr):
             return ba.main(argv, preflight=preflight)
 
+    def test_an_only_debug_point_needs_no_store(self):
+        super().test_an_only_debug_point_needs_no_store()
+        self.assertTrue((self._staged() / "op").is_dir())
+
     def test_the_dest_default_is_the_staging_tree(self):
         rc = self._main(["--record-id", self.rid, "--scenario", "op,powerup"],
                         lambda repo: None)
