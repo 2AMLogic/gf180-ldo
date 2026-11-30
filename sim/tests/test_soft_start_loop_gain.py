@@ -1648,7 +1648,7 @@ class TestRecordIsAppendOnly(unittest.TestCase):
 class TestSharedLocalGridFlags(unittest.TestCase):
     """The local-grid CLI block comes from ``harness.klt_grid`` (issue #621).
 
-    Static source checks live in ``test_harness.LocalGridCliTests``; this one
+    Static source checks live in ``test_cli.LocalGridCliTests``; this one
     drives the sweep's *real* parser, so a flag the dedup dropped or renamed
     fails here rather than at the top of someone's PVT run.
     """
