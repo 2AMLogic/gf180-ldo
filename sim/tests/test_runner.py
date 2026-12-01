@@ -22,7 +22,7 @@ from pathlib import Path
 SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
 
-from harness import corners, report, runner, testbench  # noqa: E402
+from harness import corners, record_writer, report, runner, testbench  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_harness import fake_pdk  # noqa: E402
@@ -343,14 +343,14 @@ class DcPathCensusAndRenderingTests(unittest.TestCase):
         """A `dc` sweep's cell distinguishes one marginal point from many."""
         self.assertEqual(
             "source-stepping (x47)",
-            report._dc_path_cell(
+            record_writer._dc_path_cell(
                 {"rung": "source-stepping", "completions": {}, "ladder_entries": 47}
             ),
         )
         self.assertEqual(
-            "direct", report._dc_path_cell({"rung": "direct", "ladder_entries": 0})
+            "direct", record_writer._dc_path_cell({"rung": "direct", "ladder_entries": 0})
         )
-        self.assertEqual(runner.RUNG_UNKNOWN, report._dc_path_cell(None))
+        self.assertEqual(runner.RUNG_UNKNOWN, record_writer._dc_path_cell(None))
 
 
 #: The exact ladder-exhaustion tail of the committed evidence log issue #310
