@@ -10,6 +10,10 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-01
 
+- **PR #919**: chore(loom): resync installed Loom to v0.20.59
+- **Issue #743** (closed): Merge queue: add the merge_group trigger and adapt the PR-metadata gates
+- **PR #931**: refactor: extract ngspice provenance into ngspice_provenance.py
+- **Issue #930** (closed): Split sim/harness/runner.py: extract ngspice toolchain provenance into ngspice_provenance.py
 - **PR #928**: refactor: hoist the klt_run driver preamble and staging banner into tb_adapter
 - **Issue #927** (closed): Define the klt_run.py driver preamble and staging banner once in tb_adapter: the append-only guard and mint instruction are 7 hand copies each
 
