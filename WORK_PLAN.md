@@ -1,12 +1,12 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-11-30T20:25:56Z (snapshot; compare against live labels)_
+_Generated: 2026-12-01T04:11:24Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#919**: chore(loom): resync installed Loom to v0.20.59 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -25,8 +25,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#901**: Pin ngspice phrase checks to two committed corner logs
-- **#909**: Share the DR-0044 driver-routing contract tests across the four routing test suites
+- **#79**: Track the gap to T1 sim-validated / bronze (klayout-tools design-evidence tiers)
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -47,13 +46,12 @@ Issues currently being built (`loom:building`).
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#795**: docs: submit the VREF servo evidence for ratification review *(held)*
-- **#919**: chore(loom): resync installed Loom to v0.20.59
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#919**: chore(loom): resync installed Loom to v0.20.59 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -90,14 +88,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 3 |
-| Held, no other bucket | 12 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 0 |
+| Held, no other bucket | 11 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 17 |
 | Architect / Hermit proposals | 2 |
 | Active epics | 0 |

@@ -10,6 +10,12 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-11-30
 
+- **PR #924**: test(sim): move harness.runner suites into test_runner.py
+- **Issue #923** (closed): Split sim/tests/test_harness.py: move harness.runner suites into test_runner.py
+- **PR #921**: test: share DR-0044 routing contract tests and PDK stub across driver suites
+- **Issue #909** (closed): Share the DR-0044 driver-routing contract tests across the four routing test suites
+- **PR #922**: test(sim): replace the ladder-phrase corpus scans with two pinned corner logs
+- **Issue #901** (closed): Pin ngspice phrase checks to two committed corner logs
 - **Issue #873** (closed): Resync installed Loom so large defaults no longer abort create-pr.sh with exit 126
 - **PR #897**: fix(sim): use canonical corner IDs in shell sweep writers
 - **Issue #888** (closed): Shell drivers still name corner logs with the caller's literal temperature spelling
