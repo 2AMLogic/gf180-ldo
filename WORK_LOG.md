@@ -10,6 +10,8 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-01
 
+- **PR #935**: refactor: extract record renderers and writers into record_writer.py
+- **Issue #934** (closed): Split sim/harness/report.py: extract Markdown record rendering and append-only writing into record_writer.py
 - **PR #919**: chore(loom): resync installed Loom to v0.20.59
 - **Issue #743** (closed): Merge queue: add the merge_group trigger and adapt the PR-metadata gates
 - **PR #931**: refactor: extract ngspice provenance into ngspice_provenance.py
