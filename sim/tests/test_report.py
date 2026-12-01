@@ -3,6 +3,14 @@
 append-only record. No PDK and no ngspice required; the PDK is
 ``test_harness.fake_pdk``.
 
+Issue #934 moved the Markdown record renderers and the append-only writers
+out of ``report.py`` into the sibling ``sim/harness/record_writer.py``. These
+tests still reach every moved symbol through ``report.<name>``, which is the
+surface the split promised to keep; ``RecordWriterBoundaryTests`` holds the
+structure that makes it a split rather than a copy. The writers resolve
+``_publish_exclusive`` and ``render_record`` in the sibling's globals, so the
+mocks in ``ExclusiveRecordWriteTests`` patch them there.
+
     python3 -m unittest sim/tests/test_report.py -v
 """
 
@@ -25,12 +33,13 @@ from pathlib import Path
 SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
 
-from harness import corners, paths, report, runner, testbench  # noqa: E402
+from harness import corners, paths, record_writer, report, runner, testbench  # noqa: E402
 from harness.pdk import Pdk  # noqa: E402
 from harness.pvt_log import parse_meas_lines, read_measurements  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_harness import fake_pdk  # noqa: E402
+from test_ngspice_provenance import top_level_names  # noqa: E402
 
 
 @dataclasses.dataclass(frozen=True)
@@ -989,7 +998,11 @@ class ExclusiveRecordWriteTests(unittest.TestCase):
 
     Deterministic: both writers are held at a barrier placed after their
     collision checks and immediately before publication, so both have
-    observed "absent" before either creates the file (issue #422).
+    observed "absent" before either creates the file (issue #422). The
+    barrier is a mock on ``record_writer``, the module that owns the writers
+    (issue #934): they resolve ``_publish_exclusive`` / ``render_record`` in
+    their own globals, so a mock on ``report``'s re-export would not reach
+    them.
     """
 
     ID = "20260729-153000-abc1234"
@@ -1005,7 +1018,7 @@ class ExclusiveRecordWriteTests(unittest.TestCase):
     def _race(self, writers):
         """Run ``writers`` (callables) concurrently, all paused before publish."""
         barrier = self.threading.Barrier(len(writers), timeout=10)
-        real = report._publish_exclusive
+        real = record_writer._publish_exclusive
 
         def gated(path, text):
             barrier.wait()  # every writer has passed its existence check
@@ -1019,7 +1032,7 @@ class ExclusiveRecordWriteTests(unittest.TestCase):
             except report.RecordExists as exc:
                 outcomes[i] = ("exists", exc)
 
-        with unittest.mock.patch.object(report, "_publish_exclusive", gated):
+        with unittest.mock.patch.object(record_writer, "_publish_exclusive", gated):
             threads = [
                 self.threading.Thread(target=run, args=(i, fn))
                 for i, fn in enumerate(writers)
@@ -1047,7 +1060,7 @@ class ExclusiveRecordWriteTests(unittest.TestCase):
         experiment = self.root / "exp"
         rec = {"record_id": self.ID}
         with unittest.mock.patch.object(
-            report, "render_record", side_effect=["A\n", "B\n"]
+            record_writer, "render_record", side_effect=["A\n", "B\n"]
         ):
             outcomes = self._race(
                 [lambda: report.write_record(rec, experiment) for _ in range(2)]
@@ -1084,6 +1097,105 @@ class ExclusiveRecordWriteTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             report.write_record({"record_id": self.ID}, experiment)
         self.assertEqual(list((experiment / report.RECORDS_DIR).glob("*")), [])
+
+
+#: Issue #934: the public surface ``sim/harness/record_writer.py`` owns --
+#: exactly its ``__all__``.
+MOVED_RECORD_WRITER_SYMBOLS = {
+    "TESTBENCH_DIR",
+    "SNAPSHOT_DIR",
+    "CORNERS_DIR",
+    "RECORDS_DIR",
+    "RecordExists",
+    "write_netlist_snapshot",
+    "format_check_failure",
+    "grid_check_lines",
+    "environment_lines",
+    "render_record",
+    "reserve_record_path",
+    "write_markdown_record",
+    "write_record",
+}
+
+#: Private helpers ``report`` keeps re-exporting because callers outside the
+#: sibling reach them through it: ``_fmt`` (``cli.py``, ``klt_record.py``),
+#: ``_publish_exclusive`` (``ExclusiveRecordWriteTests`` above) and
+#: ``_dc_path_cell`` (``test_runner.py``).
+REEXPORTED_RECORD_WRITER_PRIVATE_NAMES = {
+    "_fmt",
+    "_publish_exclusive",
+    "_dc_path_cell",
+}
+
+#: Private helpers with no caller outside the sibling: moved, not re-exported.
+INTERNAL_RECORD_WRITER_PRIVATE_NAMES = {
+    "_corner_matrix_lines",
+    "_operating_conditions_lines",
+    "_dc_path_lines",
+    "_result_lines",
+    "_ngspice_sha256_line",
+}
+
+
+class RecordWriterBoundaryTests(unittest.TestCase):
+    """Issue #934: the Markdown record renderers and append-only writers are a
+    sibling ``report`` re-exports, not a copy ``report`` still owns. Same
+    shape as ``ProvenanceBoundaryTests`` (issue #930) and
+    ``layout/tests/test_drclvs_modules.py`` (issue #837)."""
+
+    def test_the_sibling_declares_exactly_the_symbols_moved_out_of_report(self):
+        self.assertEqual(set(record_writer.__all__), MOVED_RECORD_WRITER_SYMBOLS)
+
+    def test_the_sibling_defines_every_moved_symbol_itself(self):
+        """What it declares, it owns: nothing in ``__all__`` is itself a
+        re-export from somewhere else."""
+        self.assertEqual(
+            set(record_writer.__all__) - top_level_names(record_writer), set()
+        )
+
+    def test_every_moved_symbol_is_reachable_through_report(self):
+        """``report.<name>`` still reaches each moved symbol: the same object,
+        which is the surface ``cli.py``, ``klt_record.py``, ``tb_adapter.py``,
+        ``layout/drclvs.py`` and the item-9 attested testbenches import."""
+        for name in sorted(
+            MOVED_RECORD_WRITER_SYMBOLS | REEXPORTED_RECORD_WRITER_PRIVATE_NAMES
+        ):
+            with self.subTest(symbol=name):
+                self.assertIs(getattr(report, name), getattr(record_writer, name))
+
+    def test_report_no_longer_defines_any_moved_symbol(self):
+        """A split moves code; a copy would leave the originals behind."""
+        moved = (
+            MOVED_RECORD_WRITER_SYMBOLS
+            | REEXPORTED_RECORD_WRITER_PRIVATE_NAMES
+            | INTERNAL_RECORD_WRITER_PRIVATE_NAMES
+        )
+        self.assertEqual(top_level_names(report) & moved, set())
+
+    def test_importing_the_sibling_does_not_load_report(self):
+        """``record_writer`` reads only the plain record dict ``report``
+        assembles and never imports ``report`` back: in a fresh interpreter
+        importing it must not drag ``report`` (and its provenance and grading
+        stack) along, and the pair cannot become an import cycle."""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, harness.record_writer; "
+                "loaded = 'harness.report' in sys.modules; "
+                "assert not loaded, sorted(m for m in sys.modules "
+                "if m.startswith('harness.'))",
+            ],
+            capture_output=True,
+            text=True,
+            cwd=str(SIM_DIR),
+            check=False,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            "import harness.record_writer loaded harness.report:\n" + result.stderr,
+        )
 
 
 class HostPathRedactionTests(unittest.TestCase):
