@@ -74,11 +74,7 @@ def main(argv=None, *, preflight=None) -> int:
     ap.add_argument("--tmax", default="2n")
     ap.add_argument("--tstop", default="400u")
     args = ap.parse_args(argv)
-    dest = tb_adapter.stage_corner_dir(REPO, "soft-start", args.record_id)
-    if (HERE.parent / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/soft-start/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    refused = tb_adapter.refuse_unstorable_run(REPO, args.only, preflight)
+    dest, refused = tb_adapter.begin_run(REPO, "soft-start", args.record_id, args.only, preflight)
     if refused is not None:
         return refused
     parts = [p for p in (("main", kr.MAIN, {}), ("extra", kr.EXTRA, kr.EXTRA_AXES)) if args.part in (p[0], "both")]
@@ -129,15 +125,12 @@ def main(argv=None, *, preflight=None) -> int:
         w.writeheader()
         w.writerows(rows)
     print(f"wrote {dest / 'summary.csv'}")
-    print(f"staged  : {dest} (not evidence yet)")
+    parts_note = ""
     if owed:
-        print(f"parts   : {owed} still to run for this record -- "
-              "mint only once, after the last part (the store refuses a second "
-              "mint of the same record id)")
-    print(f"mint it : python3 sim/run_store_evidence.py soft-start {args.record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    print("         (<summary.md> is the run's hand-written Markdown record, not summary.csv; "
-          f"the store commits it as sim/soft-start/corners/{args.record_id}.md)")
+        parts_note = (f"parts   : {owed} still to run for this record -- "
+                      "mint only once, after the last part (the store refuses a second "
+                      "mint of the same record id)")
+    tb_adapter.print_staged(dest, "soft-start", args.record_id, parts_note)
     return 0
 
 

@@ -150,11 +150,7 @@ def main(argv=None, *, preflight=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_ab_args(ap, REPO)
     args = ap.parse_args(argv)
-    dest = tb_adapter.stage_corner_dir(REPO, "enable-shutdown", args.record_id)
-    if (HERE.parent / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/enable-shutdown/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    refused = tb_adapter.refuse_unstorable_run(REPO, args.only, preflight)
+    dest, refused = tb_adapter.begin_run(REPO, "enable-shutdown", args.record_id, args.only, preflight)
     if refused is not None:
         return refused
     axes = kb.only_axes(args.only)
@@ -185,11 +181,7 @@ def main(argv=None, *, preflight=None) -> int:
         rc = subprocess.run([sys.executable, str(HERE / "summarize.py"), str(out), str(out / "summary.csv"),
                              proc, temps, supplies]).returncode
         status = status or rc
-    print(f"staged  : {dest} (not evidence yet)")
-    print(f"mint it : python3 sim/run_store_evidence.py enable-shutdown {args.record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    print("         (<summary.md> is the run's hand-written Markdown record, not summary.csv; "
-          f"the store commits it as sim/enable-shutdown/corners/{args.record_id}.md)")
+    tb_adapter.print_staged(dest, "enable-shutdown", args.record_id)
     return status
 
 

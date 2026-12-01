@@ -136,11 +136,7 @@ def main(argv=None, *, preflight=None) -> int:
                          "simulates its own PDK tree (open_pdks c6d73a3 when this was written); the "
                          "result speaks for that revision, not the pin")
     args = ap.parse_args(argv)
-    dest = tb_adapter.stage_corner_dir(REPO, "mc-output-accuracy", args.record_id)
-    if (HERE.parent / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/mc-output-accuracy/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    refused = tb_adapter.refuse_unstorable_run(REPO, args.only, preflight)
+    dest, refused = tb_adapter.begin_run(REPO, "mc-output-accuracy", args.record_id, args.only, preflight)
     if refused is not None:
         return refused
     pdk.pin_klt_pdk_root()
@@ -187,11 +183,7 @@ def main(argv=None, *, preflight=None) -> int:
     if got != expected:
         print(f"ERROR: {got} of {expected} PVT points returned samples; the rest lost every sample", file=sys.stderr)
         return 1
-    print(f"staged  : {dest} (not evidence yet)")
-    print(f"mint it : python3 sim/run_store_evidence.py mc-output-accuracy {args.record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    print("         (<summary.md> is the run's hand-written Markdown record, not summary.csv; "
-          f"the store commits it as sim/mc-output-accuracy/corners/{args.record_id}.md)")
+    tb_adapter.print_staged(dest, "mc-output-accuracy", args.record_id)
     return 0
 
 

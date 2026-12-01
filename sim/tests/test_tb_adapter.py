@@ -572,6 +572,115 @@ class RefuseProtectedOut(unittest.TestCase):
         self.assertIn("run_store_evidence.py soft-start", msg)
 
 
+class SharedDriverPreamble(unittest.TestCase):
+    """Issue #927: the fail-closed preamble (stage -> committed-record guard ->
+    store probe) and the staging banner every hand-rolled ``klt sim`` driver
+    opened and closed with, defined once in ``tb_adapter`` instead of once per
+    driver."""
+
+    def setUp(self):
+        import io
+        self.out = io.StringIO()
+        self.err = io.StringIO()
+
+    def _begin(self, rid, preflight, only=None, slug="zz-preamble"):
+        import contextlib
+        import shutil
+        self.addCleanup(shutil.rmtree, SIM_DIR / ".work" / ".stage" / slug, ignore_errors=True)
+        with contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.err):
+            return ta.begin_run(REPO, slug, rid, only, preflight)
+
+    def test_a_fresh_record_stages_then_probes_the_store_once(self):
+        seen = []
+        dest, refused = self._begin("zz-fresh", lambda repo: seen.append(repo))
+        self.assertEqual(refused, None)
+        self.assertEqual(dest, ta.stage_corner_dir(REPO, "zz-preamble", "zz-fresh"))
+        self.assertEqual(seen, [REPO])
+
+    def test_a_committed_record_is_refused_before_the_store_is_probed(self):
+        def explode(repo):
+            raise AssertionError("a committed record id must be refused before the store is probed")
+
+        existing = sorted(p for p in (SIM_DIR / "soft-start" / "corners").iterdir() if p.is_dir())[0].name
+        with self.assertRaises(SystemExit) as cm:
+            ta.begin_run(REPO, "soft-start", existing, None, explode)
+        self.assertEqual(str(cm.exception),
+                         f"sim/soft-start/corners/{existing}/ already exists; append-only evidence "
+                         "is never rewritten -- choose another --record-id")
+
+    def test_the_committed_guard_reads_the_repo_it_is_given(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self.assertIsNone(ta.refuse_committed_record(repo, "zz-slug", "r1"))
+            (repo / "sim" / "zz-slug" / "corners" / "r1").mkdir(parents=True)
+            with self.assertRaises(SystemExit) as cm:
+                ta.refuse_committed_record(repo, "zz-slug", "r1")
+            self.assertEqual(str(cm.exception),
+                             "sim/zz-slug/corners/r1/ already exists; append-only evidence "
+                             "is never rewritten -- choose another --record-id")
+
+    def test_an_unstorable_run_returns_the_refusal_having_written_nothing(self):
+        from harness import evidence_store as es
+
+        def refuse(repo):
+            raise es.StoreError("no artifact broker configured ($KLT_ARTIFACT_BROKER is unset)")
+
+        dest, refused = self._begin("zz-refused", refuse)
+        self.assertEqual(refused, ta.EXIT_NOT_STORED)
+        self.assertFalse(dest.exists())
+        self.assertIn("EVIDENCE STORE UNAVAILABLE", self.err.getvalue())
+
+    def test_an_only_debug_point_needs_no_store(self):
+        def explode(repo):
+            raise AssertionError("--only must not probe the store")
+
+        dest, refused = self._begin("zz-only", explode, only="tt,27,3.30")
+        self.assertEqual(refused, None)
+        self.assertEqual(dest, ta.stage_corner_dir(REPO, "zz-preamble", "zz-only"))
+
+    def test_the_banner_names_the_stage_dir_and_the_mint_command(self):
+        import contextlib
+        dest = ta.stage_corner_dir(REPO, "current-limit", "zz-banner")
+        with contextlib.redirect_stdout(self.out):
+            ta.print_staged(dest, "current-limit", "zz-banner")
+        self.assertEqual(self.out.getvalue().splitlines(),
+                         [f"staged  : {dest} (not evidence yet)",
+                          f"mint it : python3 sim/run_store_evidence.py current-limit zz-banner "
+                          f"{dest} --summary <summary.md> --kind corners",
+                          "         (<summary.md> is the run's hand-written Markdown record, not "
+                          "summary.csv; the store commits it as "
+                          "sim/current-limit/corners/zz-banner.md)"])
+
+    def test_the_note_sits_between_the_stage_line_and_the_mint_line(self):
+        import contextlib
+        note = ("shards  : still to run for this record -- --part extra --process sf\n"
+                "          mint only once, after the last shard")
+        with contextlib.redirect_stdout(self.out):
+            ta.print_staged(Path("/d"), "soft-start", "r1", note, csv="summary-tt.csv")
+        lines = self.out.getvalue().splitlines()
+        self.assertEqual(lines[0], "staged  : /d (not evidence yet)")
+        self.assertEqual(lines[1:3], note.splitlines())
+        self.assertTrue(lines[3].startswith("mint it : python3 sim/run_store_evidence.py soft-start r1 /d"))
+        self.assertEqual(lines[4], "         (<summary.md> is the run's hand-written Markdown record, not "
+                                   "summary-tt.csv; the store commits it as "
+                                   "sim/soft-start/corners/r1.md)")
+
+    def test_no_csv_clause_when_the_driver_writes_no_summary(self):
+        import contextlib
+        with contextlib.redirect_stdout(self.out):
+            ta.print_staged(Path("/d"), "soft-start", "r1", csv=None)
+        self.assertEqual(self.out.getvalue().splitlines()[-1],
+                         "         (<summary.md> is the run's hand-written Markdown record; the store "
+                         "commits it as sim/soft-start/corners/r1.md)")
+
+    def test_no_driver_keeps_its_own_copy_of_the_guard(self):
+        """The point of the hoist: the message has one owner, ``tb_adapter``."""
+        offenders = [str(p) for p in SIM_DIR.glob("*/testbench/*.py")
+                     if "append-only evidence is never rewritten" in p.read_text()]
+        self.assertEqual(offenders, [])
+
+
 class DriverRefusalBeforeMkdir(unittest.TestCase):
     """Issue #695: the three drivers that still took a caller-chosen output
     path refuse one resolving inside an append-only tree *before* their

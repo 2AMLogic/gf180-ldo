@@ -536,6 +536,54 @@ def refuse_unstorable_run(repo: Path, only: str | None, preflight=None) -> int |
     return None
 
 
+def refuse_committed_record(repo: Path, slug: str, record_id: str) -> None:
+    """Raise :class:`SystemExit` when ``record_id`` is already evidence for ``slug``.
+
+    The fail-fast half of DR-0041's append-only rule for a staged run: a
+    re-used record id would spend fleet hours and only then hit
+    ``evidence_store``'s late ``StoreError``. Shared by :func:`begin_run` and
+    by the one driver whose ``--dest`` refusal must run between this guard and
+    the store probe. The path is derived from ``repo`` and ``slug``, so the
+    message cannot drift from the directory it checks.
+    """
+    if (repo / "sim" / slug / "corners" / record_id).exists():
+        raise SystemExit(f"sim/{slug}/corners/{record_id}/ already exists; "
+                         "append-only evidence is never rewritten -- choose another --record-id")
+
+
+def begin_run(repo: Path, slug: str, record_id: str, only: str | None, preflight=None) -> tuple[Path, int | None]:
+    """The fail-closed preamble every ``klt sim`` driver opens with (issue #927).
+
+    ``stage_corner_dir`` -> :func:`refuse_committed_record` ->
+    :func:`refuse_unstorable_run`, in one place rather than once per driver.
+    Returns ``(dest, refused)``: the staging directory for the record, and
+    ``None`` when the run may proceed or :data:`EXIT_NOT_STORED` for the
+    caller to return. Nothing is written either way.
+    """
+    dest = stage_corner_dir(repo, slug, record_id)
+    refuse_committed_record(repo, slug, record_id)
+    return dest, refuse_unstorable_run(repo, only, preflight)
+
+
+def print_staged(dest: Path, slug: str, record_id: str, note: str = "", csv: str | None = "summary.csv") -> None:
+    """The staging banner every ``run_store_evidence.py`` driver ends with (issue #927).
+
+    The ``staged  :`` line, then ``note`` if given (a driver's "still to run"
+    shard list, which belongs between the two), then the ``mint it :`` line
+    and its ``<summary.md>`` note. ``csv`` names the summary the hand-written
+    record is *not*; ``None`` for a driver that writes no summary.csv, which
+    drops that clause.
+    """
+    print(f"staged  : {dest} (not evidence yet)")
+    if note:
+        print(note)
+    print(f"mint it : python3 sim/run_store_evidence.py {slug} {record_id} "
+          f"{dest} --summary <summary.md> --kind corners")
+    record = "hand-written Markdown record" if csv is None else f"hand-written Markdown record, not {csv}"
+    print(f"         (<summary.md> is the run's {record}; the store commits "
+          f"it as sim/{slug}/corners/{record_id}.md)")
+
+
 def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None = None,
          extra_measurements: list[dict] | None = None, preflight=None, **job_opts) -> int:
     """The whole ``klt_run.py`` for a bench: grid -> fleet -> staging tree.
@@ -582,13 +630,7 @@ def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None 
     if unknown:
         raise SystemExit(f"--param {', '.join(unknown)}: not in {tb.name}'s tb.json params {sorted(tb.params)}")
     tb = replace(tb, params={**tb.params, **overrides})
-    dest = stage_corner_dir(repo, tb.experiment, args.record_id)
-    if (tb.experiment_dir / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/{tb.experiment}/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    # Issue #511 / DR-0044: an evidence run must be storable before any fleet
-    # time is spent; an `--only` debug point is not evidence and needs no store.
-    refused = refuse_unstorable_run(repo, args.only, preflight)
+    dest, refused = begin_run(repo, tb.experiment, args.record_id, args.only, preflight)
     if refused is not None:
         return refused
     hooks = {"body_override": body_override, "extra_measurements": extra_measurements}
