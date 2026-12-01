@@ -105,8 +105,7 @@ from harness.loop_margin import (  # noqa: E402
     worst_resurgence_of,
 )
 from harness.paths import display_home, display_path  # noqa: E402
-from harness.pdk import find_pdk  # noqa: E402
-from harness.pdk import pin_klt_pdk_root as _pdk_pin_klt_pdk_root  # noqa: E402
+from harness.pdk import find_pdk, pin_klt_pdk_root  # noqa: E402
 from harness.report import (  # noqa: E402
     allocate_record_id,
     environment as harness_environment,
@@ -455,7 +454,7 @@ def klt_axes(process, temps, supplies, *, split: bool = True) -> dict:
       runner image carries (``c6d73a3`` when issue #467 checked it), not the
       revision ``sim/harness/pdk.py`` pins, and a record minted that way cannot
       claim the pin. Staging is only half of that claim -- see
-      :func:`pin_klt_pdk_root` for the other half.
+      :func:`harness.pdk.pin_klt_pdk_root` for the other half.
     * ``batch``: the whole-job ceiling split and its two companions. See
       ``KLT_MAX_UNITS_PER_JOB`` and below.
 
@@ -473,32 +472,6 @@ def klt_axes(process, temps, supplies, *, split: bool = True) -> dict:
                  "max_concurrent_jobs": KLT_MAX_CONCURRENT_JOBS, **batch}
     return {"process": tuple(process), "temps": tuple(temps), "supplies": tuple(supplies),
             "stage_model_inputs": True, "batch": batch}
-
-
-def pin_klt_pdk_root(pdk) -> str:
-    """Point the ``klt`` client at the same PDK install ``find_pdk()`` pin-checked.
-
-    ``stage_model_inputs`` (see :func:`klt_axes`) is not by itself enough to
-    make a record claim the pin, because ``klt`` decides *which* local install
-    to stage from on its own: it searches the usual prefixes first-match-wins
-    and, when several provide the variant, warns and proceeds. On a host
-    carrying both a pinned ``~/.ciel`` tree and a stale ``~/.volare`` one, the
-    models that ship with the job are then chosen by sort order rather than by
-    the pin -- silently, with no error. ``$PDK_ROOT`` is the only client-side
-    pin the ``batch`` backend accepts.
-
-    ``find_pdk()`` has already run ``check_pin()`` on this ``Pdk``, so its
-    variant directory's parent (``sim/env.sh``'s ``PDK_ROOT`` convention) is
-    the one tree a record may claim. Assigned rather than ``setdefault``-ed:
-    an ambient ``$PDK_ROOT`` that lost to ``$GF180_PDK_PATH`` inside
-    ``find_pdk()`` names a *different*, un-pin-checked tree, and leaving it in
-    place would send klt there. Returns the value exported.
-
-    Kept as this experiment's name for the shared implementation,
-    ``harness.pdk.pin_klt_pdk_root`` -- the reasoning above now lives beside
-    ``find_pdk()``/``check_pin()`` where every staging call site can see it.
-    """
-    return _pdk_pin_klt_pdk_root(pdk)
 
 
 def run_grid_klt(grid, corners, args, pdk, iloads, ceffs, esrs, logdir: Path, workdir: Path, klt_backend: str):

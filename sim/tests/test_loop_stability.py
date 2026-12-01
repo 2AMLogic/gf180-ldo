@@ -608,40 +608,12 @@ class TestKltRequestShape(unittest.TestCase):
         self.assertEqual({"capacity_wait_s": sweep.KLT_CAPACITY_WAIT_S}, one["batch"])
 
 
-class TestKltClientPdkPin(unittest.TestCase):
-    """``stage_model_inputs`` alone cannot make a record claim the pin (issue #615).
-
-    ``klt`` resolves *which* local install to stage from itself, first-match-wins
-    across the install prefixes, and merely warns when several provide the
-    variant. On a host carrying both the pinned tree and a stale one, the models
-    shipped with the job are then chosen by sort order. ``$PDK_ROOT`` is the only
-    client-side pin the ``batch`` backend accepts, so the sweep must set it from
-    the install ``find_pdk()`` already pin-checked.
-    """
-
-    PINNED = Pdk(path=Path("/pinned/root/gf180mcuD"), variant="gf180mcuD",
-                 source="search_root:/pinned/root")
-
-    def test_the_client_is_pinned_to_the_pin_checked_installs_parent(self):
-        with unittest.mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PDK_ROOT", None)
-            self.assertEqual("/pinned/root", sweep.pin_klt_pdk_root(self.PINNED))
-            self.assertEqual("/pinned/root", os.environ["PDK_ROOT"])
-
-    def test_an_ambient_pdk_root_naming_another_tree_does_not_survive(self):
-        """The ambient value is not the pin-checked one -- `find_pdk()` resolves
-        `$GF180_PDK_PATH` ahead of `$PDK_ROOT`, so the two can name different
-        trees and only the returned `Pdk` has been through `check_pin()`."""
-        with unittest.mock.patch.dict(os.environ, {"PDK_ROOT": "/stale/root"}):
-            self.assertEqual("/pinned/root", sweep.pin_klt_pdk_root(self.PINNED))
-            self.assertEqual("/pinned/root", os.environ["PDK_ROOT"])
-
-
 class TestRunGridKltWiring(unittest.TestCase):
     """``run_grid_klt`` actually submits the staged, split, pinned request.
 
-    The two classes above test the helpers; this tests that the sweep uses
-    them, which is the regression that would otherwise pass unnoticed.
+    ``TestKltRequestShape`` above tests the request ``klt_axes`` builds, and
+    ``sim/tests/test_pdk_pin.py`` the pin helper; this tests that the sweep
+    uses them, which is the regression that would otherwise pass unnoticed.
 
     Two things are stubbed, and both must stay stubbed for this to be the
     offline test it claims to be: ``klt_run.run_configs`` (so nothing is
