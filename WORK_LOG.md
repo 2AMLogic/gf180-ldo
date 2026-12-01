@@ -8,6 +8,11 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-01
+
+- **PR #928**: refactor: hoist the klt_run driver preamble and staging banner into tb_adapter
+- **Issue #927** (closed): Define the klt_run.py driver preamble and staging banner once in tb_adapter: the append-only guard and mint instruction are 7 hand copies each
+
 ### 2026-11-30
 
 - **PR #924**: test(sim): move harness.runner suites into test_runner.py
