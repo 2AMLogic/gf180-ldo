@@ -66,8 +66,6 @@ from .record_writer import (
     write_markdown_record as write_markdown_record,
     write_record as write_record,
     _fmt as _fmt,
-    _publish_exclusive as _publish_exclusive,
-    _dc_path_cell as _dc_path_cell,
 )
 from .runner import (
     RUNG_NAMES,

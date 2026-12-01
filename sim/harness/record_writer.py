@@ -1,12 +1,11 @@
 """Markdown record rendering and append-only publication.
 
 Relocated verbatim from ``sim/harness/report.py`` by issue #934, which
-re-exports every public name here plus the three private helpers cross-module
-callers reach through ``report`` (``_fmt``, ``_publish_exclusive``,
-``_dc_path_cell``), so ``from harness.report import render_record`` -- and
-every item-9 attested testbench, ``cli.py``, ``klt_record.py``,
-``tb_adapter.py`` and ``layout/drclvs.py`` that goes through it -- keeps
-working unmodified. Three groups:
+re-exports every public name here plus the one private helper cross-module
+callers reach through ``report`` (``_fmt``), so ``from harness.report import
+render_record`` -- and every item-9 attested testbench, ``cli.py``,
+``klt_record.py``, ``tb_adapter.py`` and ``layout/drclvs.py`` that goes
+through it -- keeps working unmodified. Three groups:
 
 - the ``sim/<experiment-slug>/`` subdirectory names ``sim/README.md`` defines:
   ``TESTBENCH_DIR``, ``SNAPSHOT_DIR``, ``CORNERS_DIR``, ``RECORDS_DIR``;
