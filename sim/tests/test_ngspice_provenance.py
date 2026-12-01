@@ -4,14 +4,24 @@
 here is a stub in a temporary directory, never the host's own, and the PDK is
 ``test_harness.fake_pdk``.
 
+Issue #930 moved that subsystem out of ``sim/harness/runner.py`` into the
+stdlib-only sibling ``sim/harness/ngspice_provenance.py``. These tests still
+reach every moved symbol through ``runner.<name>``, which is the surface the
+split promised to keep; ``ProvenanceBoundaryTests`` holds the structure that
+makes it a split rather than a copy. ``expected_ngspice_root()`` resolves
+``homebrew_prefix`` in the sibling's own globals, so the mocks below patch it
+there.
+
     python3 -m unittest sim/tests/test_ngspice_provenance.py -v
 """
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,7 +31,7 @@ from pathlib import Path
 SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
 
-from harness import cli, runner  # noqa: E402
+from harness import cli, ngspice_provenance, runner  # noqa: E402
 from harness.pdk import PdkNotFound  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -249,7 +259,7 @@ class NgspiceProvenanceTests(unittest.TestCase):
                 "os.environ", {runner.NGSPICE_ROOT_ENV: str(blessed)}
             ):
                 with unittest.mock.patch.object(
-                    runner, "homebrew_prefix", return_value="/opt/homebrew"
+                    ngspice_provenance, "homebrew_prefix", return_value="/opt/homebrew"
                 ) as homebrew_prefix:
                     resolved = runner.expected_ngspice_root()
                     homebrew_prefix.assert_not_called()
@@ -273,7 +283,7 @@ class NgspiceProvenanceTests(unittest.TestCase):
                 os.environ, env_without_ngspice_root_override(), clear=True
             ):
                 with unittest.mock.patch.object(
-                    runner, "homebrew_prefix", side_effect=prefixes.get
+                    ngspice_provenance, "homebrew_prefix", side_effect=prefixes.get
                 ):
                     resolved = runner.expected_ngspice_root()
             self.assertEqual(resolved.path, str(pinned))
@@ -295,7 +305,7 @@ class NgspiceProvenanceTests(unittest.TestCase):
                 os.environ, env_without_ngspice_root_override(), clear=True
             ):
                 with unittest.mock.patch.object(
-                    runner, "homebrew_prefix", side_effect=prefixes.get
+                    ngspice_provenance, "homebrew_prefix", side_effect=prefixes.get
                 ):
                     resolved = runner.expected_ngspice_root()
             self.assertEqual(resolved.path, str(drifted))
@@ -318,7 +328,7 @@ class NgspiceProvenanceTests(unittest.TestCase):
                 os.environ, env_without_ngspice_root_override(), clear=True
             ):
                 with unittest.mock.patch.object(
-                    runner, "homebrew_prefix", side_effect=prefixes.get
+                    ngspice_provenance, "homebrew_prefix", side_effect=prefixes.get
                 ):
                     resolved = runner.expected_ngspice_root()
             self.assertEqual(resolved.path, str(drifted))
@@ -327,7 +337,7 @@ class NgspiceProvenanceTests(unittest.TestCase):
         with unittest.mock.patch.dict(
             os.environ, env_without_ngspice_root_override(), clear=True
         ):
-            with unittest.mock.patch.object(runner, "homebrew_prefix", return_value=None):
+            with unittest.mock.patch.object(ngspice_provenance, "homebrew_prefix", return_value=None):
                 self.assertIsNone(runner.expected_ngspice_root())
 
     def test_homebrew_prefix_returns_none_when_brew_missing(self):
@@ -379,7 +389,7 @@ class CheckEnvProvenanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "homebrew"
             exe = fake_ngspice_install(root)
-            with unittest.mock.patch.object(runner, "homebrew_prefix", return_value=str(root)):
+            with unittest.mock.patch.object(ngspice_provenance, "homebrew_prefix", return_value=str(root)):
                 status, out = self._run_check_env(exe)
             self.assertIn("provenance OK", out)
             self.assertNotIn("MISMATCH", out)
@@ -396,7 +406,7 @@ class CheckEnvProvenanceTests(unittest.TestCase):
             root = Path(tmp) / "homebrew"
             fake_ngspice_install(root)
             shadow_exe = fake_ngspice_install(Path(tmp) / "local-build")
-            with unittest.mock.patch.object(runner, "homebrew_prefix", return_value=str(root)):
+            with unittest.mock.patch.object(ngspice_provenance, "homebrew_prefix", return_value=str(root)):
                 status, out = self._run_check_env(shadow_exe)
             self.assertEqual(status, cli.EXIT_ENVIRONMENT)
             self.assertIn("MISMATCH", out)
@@ -413,7 +423,7 @@ class CheckEnvProvenanceTests(unittest.TestCase):
             pinned_prefix = Path(tmp) / "pinned-46"
             exe = fake_ngspice_install(pinned_prefix, "ngspice-46")
             prefixes = {runner.DRIFTING_HOMEBREW_FORMULA: str(drifted)}
-            with unittest.mock.patch.object(runner, "homebrew_prefix", side_effect=prefixes.get):
+            with unittest.mock.patch.object(ngspice_provenance, "homebrew_prefix", side_effect=prefixes.get):
                 status, out = self._run_check_env(exe)
             self.assertEqual(status, cli.EXIT_ENVIRONMENT)
             self.assertIn("MISMATCH", out)
@@ -432,7 +442,7 @@ class CheckEnvProvenanceTests(unittest.TestCase):
             exe = fake_ngspice_install(blessed)
             drifted = Path(tmp) / "homebrew-ngspice-47"
             fake_ngspice_install(drifted, "ngspice-47")
-            with unittest.mock.patch.object(runner, "homebrew_prefix", return_value=str(drifted)):
+            with unittest.mock.patch.object(ngspice_provenance, "homebrew_prefix", return_value=str(drifted)):
                 status, out = self._run_check_env(
                     exe, **{runner.NGSPICE_ROOT_ENV: str(blessed)}
                 )
@@ -444,7 +454,7 @@ class CheckEnvProvenanceTests(unittest.TestCase):
     def test_no_homebrew_and_no_override_reports_unverified_not_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = fake_ngspice_install(Path(tmp) / "local-46", "ngspice-46")
-            with unittest.mock.patch.object(runner, "homebrew_prefix", return_value=None):
+            with unittest.mock.patch.object(ngspice_provenance, "homebrew_prefix", return_value=None):
                 status, out = self._run_check_env(exe)
             self.assertIn("provenance not verified", out)
             self.assertNotIn("MISMATCH", out)
@@ -458,7 +468,7 @@ class CheckEnvProvenanceTests(unittest.TestCase):
         check against and is deliberately a different build."""
         with tempfile.TemporaryDirectory() as tmp:
             exe = fake_ngspice_install(Path(tmp) / "apt-42", "ngspice-42")
-            with unittest.mock.patch.object(runner, "homebrew_prefix", return_value=None):
+            with unittest.mock.patch.object(ngspice_provenance, "homebrew_prefix", return_value=None):
                 status, out = self._run_check_env(exe)
             self.assertIn("provenance not verified", out)
             self.assertIn("ngspice-42", out)
@@ -473,12 +483,119 @@ class CheckEnvProvenanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "homebrew"
             exe = fake_ngspice_install(root)
-            with unittest.mock.patch.object(runner, "homebrew_prefix", return_value=str(root)):
+            with unittest.mock.patch.object(ngspice_provenance, "homebrew_prefix", return_value=str(root)):
                 status, out = self._run_check_env(exe)
             self.assertEqual(status, cli.EXIT_ENVIRONMENT)
             self.assertIn("ngspice : OK", out)
             self.assertIn("provenance OK", out)
             self.assertIn("PDK     : MISSING", out)
+
+
+# The public symbols issue #930 moves out of the runner, per its own list.
+MOVED_SYMBOLS = {
+    "NGSPICE",
+    "NgspiceMissing",
+    "NgspiceIdentityMismatch",
+    "NgspiceRoot",
+    "NGSPICE_ROOT_ENV",
+    "NGSPICE_MIN_MAJOR",
+    "NGSPICE_FLOOR_TOKEN",
+    "PINNED_HOMEBREW_FORMULA",
+    "DRIFTING_HOMEBREW_FORMULA",
+    "ngspice_version",
+    "ngspice_version_at",
+    "ngspice_major_version",
+    "ngspice_major_int",
+    "meets_ngspice_floor",
+    "below_ngspice_floor",
+    "sha256_of",
+    "ngspice_binary_sha256",
+    "homebrew_prefix",
+    "expected_ngspice_root",
+    "verify_ngspice_provenance",
+}
+# Moved too, but private: not re-exported, and nothing outside the sibling
+# may reach for them -- which is why the mocks above patch
+# ``homebrew_prefix`` on ``ngspice_provenance``, not on ``runner``.
+MOVED_PRIVATE_NAMES = {
+    "_parse_version_banner",
+    "_NGSPICE_MAJOR_RE",
+    "_root_ngspice_version",
+    "_wrong_version_message",
+    "_drifted_root_message",
+    "_shadowed_binary_message",
+}
+
+
+def top_level_names(module) -> set[str]:
+    """Names a module's own source binds at top level, imports excluded."""
+    names = set()
+    for node in ast.parse(Path(module.__file__).read_text()).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(
+                target.id for target in node.targets if isinstance(target, ast.Name)
+            )
+    return names
+
+
+class ProvenanceBoundaryTests(unittest.TestCase):
+    """Issue #930: the provenance subsystem is a sibling the runner
+    re-exports, not a copy the runner still owns. Same shape as
+    ``layout/tests/test_drclvs_modules.py`` (issue #837)."""
+
+    def test_the_sibling_declares_exactly_the_symbols_moved_out_of_the_runner(self):
+        self.assertEqual(set(ngspice_provenance.__all__), MOVED_SYMBOLS)
+
+    def test_the_sibling_defines_every_moved_symbol_itself(self):
+        """What it declares, it owns: nothing in ``__all__`` is itself a
+        re-export from somewhere else."""
+        self.assertEqual(set(ngspice_provenance.__all__) - top_level_names(
+            ngspice_provenance
+        ), set())
+
+    def test_every_moved_symbol_is_reachable_through_the_runner(self):
+        """``runner.<name>`` still reaches each moved symbol: the same object,
+        which is the surface ``cli.py``, ``report.py`` and the item-9
+        attested testbenches import."""
+        for name in sorted(MOVED_SYMBOLS):
+            with self.subTest(symbol=name):
+                self.assertIs(
+                    getattr(runner, name), getattr(ngspice_provenance, name)
+                )
+
+    def test_the_runner_no_longer_defines_any_moved_symbol(self):
+        """A split moves code; a copy would leave the originals behind."""
+        still_defined = top_level_names(runner) & (
+            MOVED_SYMBOLS | MOVED_PRIVATE_NAMES
+        )
+        self.assertEqual(still_defined, set())
+
+    def test_the_sibling_does_not_import_the_runner_or_any_harness_module(self):
+        """A stdlib-only leaf, in a fresh interpreter: importing it must not
+        drag the runner (and through it the deck/PDK stack) along."""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, harness.ngspice_provenance; "
+                "loaded = sorted(m for m in sys.modules "
+                "if m.startswith('harness.') "
+                "and m != 'harness.ngspice_provenance'); "
+                "assert not loaded, loaded",
+            ],
+            capture_output=True,
+            text=True,
+            cwd=str(SIM_DIR),
+            check=False,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            "import harness.ngspice_provenance reached another harness "
+            "module:\n" + result.stderr,
+        )
 
 
 if __name__ == "__main__":
