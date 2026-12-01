@@ -107,11 +107,7 @@ def main(argv=None, *, preflight=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_ab_args(ap, REPO)
     args = ap.parse_args(argv)
-    dest = tb_adapter.stage_corner_dir(REPO, "current-limit", args.record_id)
-    if (HERE.parent / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/current-limit/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    refused = tb_adapter.refuse_unstorable_run(REPO, args.only, preflight)
+    dest, refused = tb_adapter.begin_run(REPO, "current-limit", args.record_id, args.only, preflight)
     if refused is not None:
         return refused
     # stage_model_inputs=True below stages model files: point klt's own PDK
@@ -126,11 +122,7 @@ def main(argv=None, *, preflight=None) -> int:
             rows.append({"dut": tag or "new", "corner": cid, **{k: v.get(k) for k in v if not k.startswith("_")},
                          "status": v.get("_status"), "diagnostics": v.get("_diagnostics"), **grade(v, vin)})
     write_summary_csv(rows, dest / "summary.csv")
-    print(f"staged  : {dest} (not evidence yet)")
-    print(f"mint it : python3 sim/run_store_evidence.py current-limit {args.record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    print("         (<summary.md> is the run's hand-written Markdown record, not summary.csv; "
-          f"the store commits it as sim/current-limit/corners/{args.record_id}.md)")
+    tb_adapter.print_staged(dest, "current-limit", args.record_id)
     return 0
 
 

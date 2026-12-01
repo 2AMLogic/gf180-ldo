@@ -127,11 +127,7 @@ def main(argv=None, *, preflight=None) -> int:
                     help="shard: run one process corner only (e.g. tt); output goes to <part>-<process>/ "
                          "so each batch job stays under the fleet's 3600 s whole-job ceiling")
     args = ap.parse_args(argv)
-    dest = tb_adapter.stage_corner_dir(REPO, "soft-start", args.record_id)
-    if (HERE.parent / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/soft-start/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    refused = tb_adapter.refuse_unstorable_run(REPO, args.only, preflight)
+    dest, refused = tb_adapter.begin_run(REPO, "soft-start", args.record_id, args.only, preflight)
     if refused is not None:
         return refused
     parts = [("main", MAIN, {}),
@@ -181,16 +177,12 @@ def main(argv=None, *, preflight=None) -> int:
     # Split-part/shard invocations accumulate into one staged record (#646):
     # merge with any summary a previous one wrote instead of clobbering it (#704).
     write_summary_csv(rows, out, keys, merge_key=("dut", "corner", "cout", "esr", "rload"))
-    print(f"staged  : {dest} (not evidence yet)")
+    shards = ""
     if remaining:
-        print("shards  : still to run for this record -- " + "; ".join(remaining))
-        print("          mint only once, after the last shard (the store refuses a "
-              "second mint of the same record id)")
-    print(f"mint it : python3 sim/run_store_evidence.py soft-start {args.record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    print("         (<summary.md> is the run's hand-written Markdown record, not "
-          f"summary{'-' + args.process if args.process else ''}.csv; the store commits "
-          f"it as sim/soft-start/corners/{args.record_id}.md)")
+        shards = ("shards  : still to run for this record -- " + "; ".join(remaining)
+                  + "\n          mint only once, after the last shard (the store refuses a "
+                  "second mint of the same record id)")
+    tb_adapter.print_staged(dest, "soft-start", args.record_id, shards, csv=out.name)
     return 0
 
 

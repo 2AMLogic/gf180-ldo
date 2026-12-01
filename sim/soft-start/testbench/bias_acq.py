@@ -508,9 +508,7 @@ def main(argv=None, *, preflight=None) -> int:
     for s in scens:
         if s not in SCENARIOS:
             ap.error(f"unknown scenario {s}")
-    if (HERE.parent / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/soft-start/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
+    tb_adapter.refuse_committed_record(REPO, "soft-start", args.record_id)
     if args.dest:
         # An explicit --dest still wins (#647), but one resolving inside the
         # append-only evidence tree is the one destination raw bytes may never
@@ -582,11 +580,7 @@ def main(argv=None, *, preflight=None) -> int:
     _write_csv(dest / "op.csv", oprows)
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True, default=str) + "\n")
     print(f"wrote {dest}")
-    print(f"staged  : {dest} (not evidence yet)")
-    print(f"mint it : python3 sim/run_store_evidence.py soft-start {args.record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    print("         (<summary.md> is the run's hand-written Markdown record; the store commits "
-          f"it as sim/soft-start/corners/{args.record_id}.md)")
+    tb_adapter.print_staged(dest, "soft-start", args.record_id, csv=None)
     return 0
 
 
