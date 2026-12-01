@@ -34,21 +34,20 @@ silently pass. Stdlib + git only.
 
 from __future__ import annotations
 
-import argparse
 import re
-import subprocess
 import sys
 from pathlib import Path
 
-# Which files are evidence records, and the git query that selects the
-# added/modified ones, are shared with sim/check_record_host_paths.py via
-# sim/record_selection.py (issue #854): one definition, so the two gates
-# can never disagree about which files they inspect. Until #854 this file
-# carried its own copy of the pathspecs with a comment asking maintainers
-# to keep it identical to the host-path check's -- an agreement with no
-# mechanism behind it.
+# Which files are evidence records, the reader, and the CLI that runs the
+# check over them are shared with sim/check_record_host_paths.py via
+# sim/record_selection.py (issue #854, #939): one definition, so the two
+# gates can never disagree about which files they inspect or skip the run.
+# Until #854 this file carried its own copy of the pathspecs with a comment
+# asking maintainers to keep it identical to the host-path check's -- an
+# agreement with no mechanism behind it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from record_selection import changed_files  # noqa: E402  -- needs the sys.path insert above
+from record_selection import (  # noqa: E402  -- needs the sys.path insert above
+    read_record_lines, run_record_check)
 
 # Literal placeholders a record writer emits for a human to replace before the
 # record is committed. Shared with sim/tests/test_check_record_reading.py --
@@ -66,13 +65,6 @@ ANY_HEADING = re.compile(r"^#{1,6}\s")
 # Fenced code blocks: a `## Reading` inside one is sample text, not a heading,
 # and a fence must not end the section it sits in.
 FENCE = re.compile(r"^\s*(?:```|~~~)")
-
-
-def read_lines(path: str) -> list[str]:
-    # errors="replace" matches sim/check_record_host_paths.py: a stray non-UTF-8
-    # byte in a record must not crash the gate.
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        return [line.rstrip("\n") for line in fh]
 
 
 def empty_reading_headings(lines: list[str]) -> list[int]:
@@ -110,7 +102,7 @@ def empty_reading_headings(lines: list[str]) -> list[int]:
 def offenders(files: list[str]) -> list[str]:
     bad = []
     for f in files:
-        lines = read_lines(f)
+        lines = read_record_lines(f)
         hits = [(n, f"minting placeholder {ph!r} was never replaced: "
                     f"{line.strip()}")
                 for n, line in enumerate(lines, 1)
@@ -125,33 +117,17 @@ def offenders(files: list[str]) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--base", required=True)
-    args = ap.parse_args(argv)
-    if not args.base.strip():
-        print("::error::--base is empty (a merge_group run whose "
-              "github.event.merge_group.base_sha is empty?): refusing to "
-              "claim the Reading-section check was run")
-        return 2
-    try:
-        files = changed_files(args.base)
-    except subprocess.CalledProcessError as exc:
-        print(f"::error::git diff failed against base {args.base!r} "
-              f"(unavailable in this checkout?): {(exc.stderr or '').strip()}")
-        return 2
-    bad = offenders(files)
-    if bad:
-        print("::error::records added or modified in this diff have an unwritten "
-              "Reading section: " + " ".join(bad)
-              + " -- write what the grid actually shows over the "
-                "'(to be written)' placeholder minted by "
-                "sim/harness/klt_record.py, or drop the '## Reading' heading if "
-                "this record uses a different structure (records are "
-                "append-only, so fixing this after merge needs an "
-                "sim/append-only-allowlist.txt entry plus a decision record -- "
-                "issue #606).")
-        return 1
-    return 0
+    return run_record_check(
+        argv, description=__doc__, check_name="Reading-section",
+        offenders=offenders,
+        failure_detail="have an unwritten Reading section: {files} -- write "
+                       "what the grid actually shows over the '(to be "
+                       "written)' placeholder minted by "
+                       "sim/harness/klt_record.py, or drop the '## Reading' "
+                       "heading if this record uses a different structure "
+                       "(records are append-only, so fixing this after merge "
+                       "needs an sim/append-only-allowlist.txt entry plus a "
+                       "decision record -- issue #606).")
 
 
 if __name__ == "__main__":
