@@ -274,7 +274,6 @@ class LocalCliRecordScratchCleanupTests(unittest.TestCase):
         self._patch(cli, "REPO_ROOT", self.repo)
         self._patch(cli, "SIM_DIR", self.repo / "sim")
         self._patch(cli, "WORK_DIR", self.repo / "sim" / ".work")
-        self._patch(cli, "STAGE_DIR", self.repo / "sim" / ".work" / ".stage")
         self._patch(cli, "find_pdk", lambda: fake_pdk(self.repo / "pdk"))
         self._patch(runner, "ngspice_version", lambda: "ngspice-46 (stubbed)")
         self._patch(runner, "ngspice_binary_sha256", lambda: "a" * 64)

@@ -40,22 +40,39 @@ plots, or qualifies a vector by a plot its state does not produce, raises
 :class:`UnsupportedTb` naming the entry, rather than running something
 different from the local deck.
 
+Issue #975 split the bench-agnostic record staging, append-only output guard
+and fail-closed driver preamble (``stage_corner_dir``, ``begin_run``,
+``refuse_protected_out``, ``print_staged``, ``EXIT_NOT_STORED`` and the rest)
+out into the leaf sibling ``record_staging.py`` and re-exports them here by
+identity, so every ``tb_adapter.<name>`` caller -- the item-9 attested
+``klt_run.py`` drivers among them -- keeps working unmodified. Defined below
+is only the ``tb.json`` -> request translation, :func:`main` and :func:`grade`.
+
 Nothing here decides pass/fail beyond :func:`grade`, which applies the
 manifest's own ``checks`` bounds.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import re
-import shutil
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-import check_append_only
 from . import klt_batch as kb
 from . import report
 from . import testbench as tbmod
+from .record_staging import (
+    EXIT_NOT_STORED as EXIT_NOT_STORED,
+    stage_experiment_dir as stage_experiment_dir,
+    stage_corner_dir as stage_corner_dir,
+    consume_staged_record as consume_staged_record,
+    PROTECTED_OUT as PROTECTED_OUT,
+    refuse_protected_out as refuse_protected_out,
+    refuse_unstorable_run as refuse_unstorable_run,
+    refuse_committed_record as refuse_committed_record,
+    begin_run as begin_run,
+    print_staged as print_staged,
+)
 
 #: The nine-process axis the standalone PVT benches record over (the seven
 #: LDO processes plus the two bipolar corners, which are no-ops for a design
@@ -70,86 +87,6 @@ DIGITS = 10
 #: Requests a multi-state bench keeps in flight on the fleet at once.
 MAX_IN_FLIGHT = 6
 
-#: ``main`` could not store this run's evidence; nothing was committed. Same
-#: code ``sim/run_corners.py`` exits with (``cli.EXIT_NOT_STORED``).
-EXIT_NOT_STORED = 10
-
-
-def stage_experiment_dir(repo: Path, slug: str) -> Path:
-    """The git-ignored staging tree a batch run writes into (DR-0044, #594).
-
-    ``sim/.work/.stage/<slug>/sim/<slug>/`` -- the same layout
-    ``sim/harness/cli.py`` stages into, repeating the repo-relative path under
-    the stage root so a staged file's path below it *is* its manifest ``name``.
-    A run under ``sim/.work/`` is ignored by git, so an unminted run leaves
-    nothing in the tree: it becomes evidence only when ``harness.klt_record``
-    stores it.
-    """
-    return repo / "sim" / ".work" / ".stage" / slug / "sim" / slug
-
-
-def stage_corner_dir(repo: Path, slug: str, record_id: str) -> Path:
-    """Where one staged run's raw bytes land, before they are stored."""
-    return stage_experiment_dir(repo, slug) / "corners" / record_id
-
-
-def consume_staged_record(repo: Path, slug: str, record_id: str,
-                          extra_scratch: tuple[Path, ...] = ()) -> None:
-    """Consume only this record's scratch from the staging tree (issue #802).
-
-    The staging tree is shared by every record id of a bench, so a successful
-    publication removes the completed record's own corner directory and its
-    own netlist snapshot (plus any further scratch the caller staged under
-    that record id, e.g. the local CLI's staged Markdown record) -- never the
-    bench-wide directory, which would also erase a sibling run that has not
-    minted yet, including one kept for retry after the store refused it.
-    Called only after publication succeeds: an interrupted store keeps its
-    staged inputs.
-    """
-    stage_exp = stage_experiment_dir(repo, slug)
-    shutil.rmtree(stage_corner_dir(repo, slug, record_id), ignore_errors=True)
-    for path in (stage_exp / report.SNAPSHOT_DIR / f"{record_id}.spice", *extra_scratch):
-        path.unlink(missing_ok=True)
-
-
-#: Directory prefixes whose contents are append-only evidence (DR-0041),
-#: derived from :mod:`check_append_only`'s ``PROTECTED`` -- its ``/*``
-#: directory globs with the suffix stripped -- so this refusal cannot drift
-#: from what the PR-level guard protects. (``manifests/artifacts/*.manifest.json``
-#: is a file glob, not a directory, and is skipped.)
-PROTECTED_OUT = tuple(p[:-2] for p in check_append_only.PROTECTED if p.endswith("/*"))
-
-
-def refuse_protected_out(repo: Path, out: Path, flag: str = "--out", slug: str | None = None) -> None:
-    """Raise :class:`SystemExit` when ``out`` resolves inside an append-only tree.
-
-    Raw run bytes (per-corner logs, ``klt-report.json`` envelopes) are
-    store-bound (DR-0041, DR-0044): evidence records are minted, never written
-    in place -- the committed ``20261021-fb-injection-probe`` record is the
-    hole this closes. A path outside ``repo`` is caller-chosen scratch and is
-    honoured, and so is anything under the git-ignored ``sim/.work/`` staging
-    tree (fnmatch's ``*`` crosses ``/``, so the staged ``.../sim/<slug>/corners``
-    layout would otherwise look protected). ``flag`` and ``slug`` shape only
-    the refusal message -- the stage dir and ``run_store_evidence.py`` mint it
-    points at.
-    """
-    try:
-        rel = out.resolve().relative_to(repo.resolve())
-    except ValueError:
-        return  # outside the repo: caller-chosen scratch is fine
-    for anc in (rel, *rel.parents):
-        if anc.parts[:2] == ("sim", ".work"):
-            continue  # the staging tree is scratch by design (DR-0044)
-        if any(fnmatch.fnmatchcase(anc.as_posix(), pat) for pat in PROTECTED_OUT):
-            hint = (f"tb_adapter.stage_corner_dir(REPO, {slug!r}, <record-id>)" if slug
-                    else "tb_adapter.stage_corner_dir(REPO, '<bench-slug>', <record-id>)")
-            raise SystemExit(
-                f"{flag} {out} resolves inside the append-only tree {anc.as_posix()}/; "
-                "raw run bytes (per-corner logs, klt-report.json envelopes) are "
-                f"store-bound, not evidence. Point {flag} at scratch -- e.g. {hint} "
-                "under sim/.work/.stage/ -- and mint a record worth keeping with "
-                f"`python3 sim/run_store_evidence.py {slug or '<bench-slug>'} <record-id> "
-                '<out> --summary <notes.md> --kind corners`')
 
 _ANALYSIS_KINDS = ("op", "dc", "ac", "tran", "noise", "tf", "sens", "pz", "disto")
 _M_REF = re.compile(r"\bm_([A-Za-z0-9_]+)")
@@ -502,86 +439,6 @@ def grade(tb: tbmod.Testbench, values: dict) -> bool:
     """
     return all(report.scalar_bound_failure(values.get(key), lim) is None
                for key, lim in tb.checks.items())
-
-
-def refuse_unstorable_run(repo: Path, only: str | None, preflight=None) -> int | None:
-    """Fail closed before any fleet time is spent unless the run is storable.
-
-    Issue #511 / DR-0044, in one place for :func:`main` and the drivers that
-    import this adapter: an evidence run must be storable before any fleet
-    time is spent. No broker, no ``klt artifact`` verb, or a broker that is
-    unreachable or refuses: refuse now. There is no commit-the-bytes
-    fallback. An ``--only`` debug point is not evidence and needs no store --
-    the probe is skipped. ``preflight`` is the store probe, injected by the
-    routing tests.
-
-    Returns :data:`EXIT_NOT_STORED` -- the same diagnostic on stderr, having
-    written nothing -- when the run must be refused, ``None`` when it may
-    proceed.
-    """
-    if only is not None:
-        return None
-    import sys
-
-    from . import evidence_store as store
-
-    try:
-        (preflight or store.preflight)(repo)
-    except store.StoreError as exc:
-        print(f"EVIDENCE STORE UNAVAILABLE -- refusing to simulate: {exc}. "
-              "Evidence bytes go to the artifact store only (sim/README.md, "
-              '"Stored evidence"); an --only debug point needs no store.',
-              file=sys.stderr)
-        return EXIT_NOT_STORED
-    return None
-
-
-def refuse_committed_record(repo: Path, slug: str, record_id: str) -> None:
-    """Raise :class:`SystemExit` when ``record_id`` is already evidence for ``slug``.
-
-    The fail-fast half of DR-0041's append-only rule for a staged run: a
-    re-used record id would spend fleet hours and only then hit
-    ``evidence_store``'s late ``StoreError``. Shared by :func:`begin_run` and
-    by the one driver whose ``--dest`` refusal must run between this guard and
-    the store probe. The path is derived from ``repo`` and ``slug``, so the
-    message cannot drift from the directory it checks.
-    """
-    if (repo / "sim" / slug / "corners" / record_id).exists():
-        raise SystemExit(f"sim/{slug}/corners/{record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-
-
-def begin_run(repo: Path, slug: str, record_id: str, only: str | None, preflight=None) -> tuple[Path, int | None]:
-    """The fail-closed preamble every ``klt sim`` driver opens with (issue #927).
-
-    ``stage_corner_dir`` -> :func:`refuse_committed_record` ->
-    :func:`refuse_unstorable_run`, in one place rather than once per driver.
-    Returns ``(dest, refused)``: the staging directory for the record, and
-    ``None`` when the run may proceed or :data:`EXIT_NOT_STORED` for the
-    caller to return. Nothing is written either way.
-    """
-    dest = stage_corner_dir(repo, slug, record_id)
-    refuse_committed_record(repo, slug, record_id)
-    return dest, refuse_unstorable_run(repo, only, preflight)
-
-
-def print_staged(dest: Path, slug: str, record_id: str, note: str = "", csv: str | None = "summary.csv") -> None:
-    """The staging banner every ``run_store_evidence.py`` driver ends with (issue #927).
-
-    The ``staged  :`` line, then ``note`` if given (a driver's "still to run"
-    shard list, which belongs between the two), then the ``mint it :`` line
-    and its ``<summary.md>`` note. ``csv`` names the summary the hand-written
-    record is *not*; ``None`` for a driver that writes no summary.csv, which
-    drops that clause.
-    """
-    print(f"staged  : {dest} (not evidence yet)")
-    if note:
-        print(note)
-    print(f"mint it : python3 sim/run_store_evidence.py {slug} {record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    record = "hand-written Markdown record" if csv is None else f"hand-written Markdown record, not {csv}"
-    print(f"         (<summary.md> is the run's {record}; the store commits "
-          f"it as sim/{slug}/corners/{record_id}.md)")
 
 
 def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None = None,

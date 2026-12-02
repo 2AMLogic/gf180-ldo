@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for sim/harness/tb_adapter.py. No PDK, ngspice or klt required.
 
+Issue #975 moved the record staging / refusal suites out of here into
+``test_record_staging.py``, with the ``record_staging.py`` sibling they
+cover; this file keeps the ``tb.json`` -> request translation.
+
     python3 -m unittest sim/tests/test_tb_adapter.py -v
 """
 
@@ -8,11 +12,9 @@ from __future__ import annotations
 
 import dataclasses
 import sys
-import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
@@ -20,7 +22,6 @@ sys.path.insert(0, str(SIM_DIR))
 from harness import klt_batch as kb  # noqa: E402
 from harness import tb_adapter as ta  # noqa: E402
 from harness import testbench  # noqa: E402
-from harness.loader import load_script  # noqa: E402
 
 REPO = SIM_DIR.parent
 DUT = SIM_DIR.parent / "design" / "netlist" / "ldo_core.spice"
@@ -522,211 +523,6 @@ class StagedOutput(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             self._run(["--record-id", existing], lambda repo: None, find_pdk=_no_pdk)
         self.assertIn("append-only", str(cm.exception))
-
-
-class RefuseProtectedOut(unittest.TestCase):
-    """Issue #686: the shared append-only output guard beside
-    ``stage_corner_dir``. Every driver that accepts a caller-chosen output
-    path refuses one resolving inside the protected trees -- including a
-    tree that does not exist yet and a ``..`` route that lands inside one --
-    while scratch (the staging default or a path outside the repo) is still
-    honoured."""
-
-    def test_protected_prefixes_are_derived_not_hand_copied(self):
-        import check_append_only as cao
-        expected = tuple(p[:-2] for p in cao.PROTECTED if p.endswith("/*"))
-        self.assertEqual(ta.PROTECTED_OUT, expected)
-        self.assertIn("layout/records", expected, "layout/records is never scratch either")
-
-    def test_each_protected_tree_refuses_even_before_it_exists(self):
-        for pat in ta.PROTECTED_OUT:
-            with self.assertRaises(SystemExit) as cm:
-                ta.refuse_protected_out(REPO, REPO / pat.replace("*", "20261117-zz-guard"))
-            msg = str(cm.exception)
-            self.assertIn("append-only tree", msg)
-            self.assertIn("stage_corner_dir", msg)
-            self.assertIn("run_store_evidence.py", msg)
-
-    def test_a_dotdot_path_that_resolves_inside_is_refused(self):
-        with self.assertRaises(SystemExit):
-            ta.refuse_protected_out(REPO, REPO / "sim/soft-start/testbench/../corners/20261117-zz")
-
-    def test_the_tree_itself_is_refused_like_a_path_under_it(self):
-        with self.assertRaises(SystemExit):
-            ta.refuse_protected_out(REPO, REPO / "sim/soft-start/corners")
-
-    def test_scratch_is_accepted(self):
-        stage = ta.stage_corner_dir(REPO, "soft-start", "zz-guard")
-        ta.refuse_protected_out(REPO, stage)
-        ta.refuse_protected_out(REPO, REPO / "sim/.work/scratch/zz-guard")
-        with tempfile.TemporaryDirectory() as td:
-            ta.refuse_protected_out(REPO, Path(td) / "outside-repo")
-
-    def test_flag_and_slug_shape_the_refusal_message(self):
-        with self.assertRaises(SystemExit) as cm:
-            ta.refuse_protected_out(REPO, REPO / "sim/soft-start/corners/zz",
-                                    flag="--dest", slug="soft-start")
-        msg = str(cm.exception)
-        self.assertIn("--dest", msg)
-        self.assertIn("'soft-start'", msg)
-        self.assertIn("run_store_evidence.py soft-start", msg)
-
-
-class SharedDriverPreamble(unittest.TestCase):
-    """Issue #927: the fail-closed preamble (stage -> committed-record guard ->
-    store probe) and the staging banner every hand-rolled ``klt sim`` driver
-    opened and closed with, defined once in ``tb_adapter`` instead of once per
-    driver."""
-
-    def setUp(self):
-        import io
-        self.out = io.StringIO()
-        self.err = io.StringIO()
-
-    def _begin(self, rid, preflight, only=None, slug="zz-preamble"):
-        import contextlib
-        import shutil
-        self.addCleanup(shutil.rmtree, SIM_DIR / ".work" / ".stage" / slug, ignore_errors=True)
-        with contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.err):
-            return ta.begin_run(REPO, slug, rid, only, preflight)
-
-    def test_a_fresh_record_stages_then_probes_the_store_once(self):
-        seen = []
-        dest, refused = self._begin("zz-fresh", lambda repo: seen.append(repo))
-        self.assertEqual(refused, None)
-        self.assertEqual(dest, ta.stage_corner_dir(REPO, "zz-preamble", "zz-fresh"))
-        self.assertEqual(seen, [REPO])
-
-    def test_a_committed_record_is_refused_before_the_store_is_probed(self):
-        def explode(repo):
-            raise AssertionError("a committed record id must be refused before the store is probed")
-
-        existing = sorted(p for p in (SIM_DIR / "soft-start" / "corners").iterdir() if p.is_dir())[0].name
-        with self.assertRaises(SystemExit) as cm:
-            ta.begin_run(REPO, "soft-start", existing, None, explode)
-        self.assertEqual(str(cm.exception),
-                         f"sim/soft-start/corners/{existing}/ already exists; append-only evidence "
-                         "is never rewritten -- choose another --record-id")
-
-    def test_the_committed_guard_reads_the_repo_it_is_given(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td)
-            self.assertIsNone(ta.refuse_committed_record(repo, "zz-slug", "r1"))
-            (repo / "sim" / "zz-slug" / "corners" / "r1").mkdir(parents=True)
-            with self.assertRaises(SystemExit) as cm:
-                ta.refuse_committed_record(repo, "zz-slug", "r1")
-            self.assertEqual(str(cm.exception),
-                             "sim/zz-slug/corners/r1/ already exists; append-only evidence "
-                             "is never rewritten -- choose another --record-id")
-
-    def test_an_unstorable_run_returns_the_refusal_having_written_nothing(self):
-        from harness import evidence_store as es
-
-        def refuse(repo):
-            raise es.StoreError("no artifact broker configured ($KLT_ARTIFACT_BROKER is unset)")
-
-        dest, refused = self._begin("zz-refused", refuse)
-        self.assertEqual(refused, ta.EXIT_NOT_STORED)
-        self.assertFalse(dest.exists())
-        self.assertIn("EVIDENCE STORE UNAVAILABLE", self.err.getvalue())
-
-    def test_an_only_debug_point_needs_no_store(self):
-        def explode(repo):
-            raise AssertionError("--only must not probe the store")
-
-        dest, refused = self._begin("zz-only", explode, only="tt,27,3.30")
-        self.assertEqual(refused, None)
-        self.assertEqual(dest, ta.stage_corner_dir(REPO, "zz-preamble", "zz-only"))
-
-    def test_the_banner_names_the_stage_dir_and_the_mint_command(self):
-        import contextlib
-        dest = ta.stage_corner_dir(REPO, "current-limit", "zz-banner")
-        with contextlib.redirect_stdout(self.out):
-            ta.print_staged(dest, "current-limit", "zz-banner")
-        self.assertEqual(self.out.getvalue().splitlines(),
-                         [f"staged  : {dest} (not evidence yet)",
-                          f"mint it : python3 sim/run_store_evidence.py current-limit zz-banner "
-                          f"{dest} --summary <summary.md> --kind corners",
-                          "         (<summary.md> is the run's hand-written Markdown record, not "
-                          "summary.csv; the store commits it as "
-                          "sim/current-limit/corners/zz-banner.md)"])
-
-    def test_the_note_sits_between_the_stage_line_and_the_mint_line(self):
-        import contextlib
-        note = ("shards  : still to run for this record -- --part extra --process sf\n"
-                "          mint only once, after the last shard")
-        with contextlib.redirect_stdout(self.out):
-            ta.print_staged(Path("/d"), "soft-start", "r1", note, csv="summary-tt.csv")
-        lines = self.out.getvalue().splitlines()
-        self.assertEqual(lines[0], "staged  : /d (not evidence yet)")
-        self.assertEqual(lines[1:3], note.splitlines())
-        self.assertTrue(lines[3].startswith("mint it : python3 sim/run_store_evidence.py soft-start r1 /d"))
-        self.assertEqual(lines[4], "         (<summary.md> is the run's hand-written Markdown record, not "
-                                   "summary-tt.csv; the store commits it as "
-                                   "sim/soft-start/corners/r1.md)")
-
-    def test_no_csv_clause_when_the_driver_writes_no_summary(self):
-        import contextlib
-        with contextlib.redirect_stdout(self.out):
-            ta.print_staged(Path("/d"), "soft-start", "r1", csv=None)
-        self.assertEqual(self.out.getvalue().splitlines()[-1],
-                         "         (<summary.md> is the run's hand-written Markdown record; the store "
-                         "commits it as sim/soft-start/corners/r1.md)")
-
-    def test_no_driver_keeps_its_own_copy_of_the_guard(self):
-        """The point of the hoist: the message has one owner, ``tb_adapter``."""
-        offenders = [str(p) for p in SIM_DIR.glob("*/testbench/*.py")
-                     if "append-only evidence is never rewritten" in p.read_text()]
-        self.assertEqual(offenders, [])
-
-
-class DriverRefusalBeforeMkdir(unittest.TestCase):
-    """Issue #695: the three drivers that still took a caller-chosen output
-    path refuse one resolving inside an append-only tree *before* their
-    ``mkdir`` -- the #692 Judge pass measured ``peak_probe.py`` creating the
-    directory and landing 14.1 MB of raw bytes under ``corners/``. The
-    refusal fires before any PDK, ngspice or fleet resource is consulted, so
-    these are hermetic: no driver gets past its guard."""
-
-    def _driver(self, name, rel):
-        return load_script(name, SIM_DIR / rel)
-
-    def _assert_refused(self, cm, out, flag):
-        msg = str(cm.exception)
-        self.assertIn("append-only tree", msg)
-        self.assertIn(flag, msg)
-        self.assertIn("run_store_evidence.py", msg)
-        self.assertFalse(out.exists(), "the refusal must precede the mkdir")
-
-    def test_peak_probe_refuses_a_protected_out_before_mkdir(self):
-        peak_probe = self._driver("peak_probe_695",
-                                  "soft-start/testbench/peak_probe.py")
-        out = REPO / "sim/soft-start/corners/20261117-zz-695-probe"
-        with mock.patch.object(sys, "argv",
-                               ["peak_probe.py", "--out", str(out)]):
-            with self.assertRaises(SystemExit) as cm:
-                peak_probe.main()
-        self._assert_refused(cm, out, "--out")
-
-    def test_peak_analyze_refuses_a_protected_out_before_mkdir(self):
-        peak_analyze = self._driver("peak_analyze_695",
-                                    "soft-start/testbench/peak_analyze.py")
-        out = REPO / "sim/soft-start/corners/20261117-zz-695-analyze"
-        with self.assertRaises(SystemExit) as cm:
-            peak_analyze.main(["--dat-dir", "/tmp/p351", "--out", str(out)])
-        self._assert_refused(cm, out, "--out")
-
-    def test_ab_loop_stability_refuses_a_protected_out_dir_before_mkdir(self):
-        ab = self._driver("ab_loop_stability_695",
-                          "toolchain-portability/testbench/ab_loop_stability.py")
-        out = REPO / "sim/toolchain-portability/corners/20261117-zz-695-ab"
-        argv = ["ab_loop_stability.py", "--build", "t=/bin/true",
-                "--out-dir", str(out)]
-        with mock.patch.object(sys, "argv", argv):
-            with self.assertRaises(SystemExit) as cm:
-                ab.main()
-        self._assert_refused(cm, out, "--out-dir")
 
 
 class Grade(unittest.TestCase):
