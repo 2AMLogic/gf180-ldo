@@ -10,6 +10,12 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-01
 
+- **PR #942**: refactor: split record_writer tests into test_record_writer.py and retire two private re-exports
+- **Issue #941** (closed): Split sim/tests/test_report.py into test_record_writer.py and retire two test-only private re-exports
+- **PR #940**: refactor: share record-gate CLI runner and contract test harness
+- **Issue #939** (closed): Share the record-gate CLI runner and contract test harness across the two changed-record checks
+- **PR #938**: refactor: drop loop-stability pin_klt_pdk_root wrapper and its duplicate test class
+- **Issue #937** (closed): Remove loop-stability pin_klt_pdk_root wrapper and its duplicate test class
 - **PR #935**: refactor: extract record renderers and writers into record_writer.py
 - **Issue #934** (closed): Split sim/harness/report.py: extract Markdown record rendering and append-only writing into record_writer.py
 - **PR #919**: chore(loom): resync installed Loom to v0.20.59
