@@ -614,6 +614,10 @@ def attribution_section(attribution: dict | None) -> str:
             "|---|---|---|",
         ]
         for f in attribution["fits"]:
+            if f.get("deltas") is None:
+                lines.append(f"| `as-committed / {f['tag']}` | *curves not "
+                             f"comparable* | |")
+                continue
             dm = ", ".join(f"{d[1]:+.3f}" for d in f["deltas"])
             dp = ", ".join(f"{d[2]:+.3f}" for d in f["deltas"])
             lines.append(f"| `as-committed / {f['tag']}` | {dm} | {dp} |")
