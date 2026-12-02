@@ -40,6 +40,7 @@ import re
 import sys
 import unittest
 import unittest.mock
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -100,6 +101,34 @@ def row(**kw) -> "sweep.Row":
     )
     base.update(kw)
     return sweep.Row(**base)
+
+
+def row_from_csv(
+    d: Mapping[str, str],
+    *,
+    num: Callable[[str], float | None],
+    allow_missing_gm: bool,
+) -> "sweep.Row":
+    """Reconstruct a `Row` from one matrix-CSV dict (`csv_row()` read back)."""
+    pm, gm = num(d["phase_margin_deg"]), num(d["gain_margin_db"])
+    if gm is None and not allow_missing_gm:
+        raise ValueError("missing gain_margin_db")
+    return row(
+        corner_id=d["corner_id"], corner=d["process"],
+        temp_c=float(d["temp_c"]), vin_v=float(d["vin_v"]),
+        iload_a=float(d["iload_ma"]) * 1e-3,
+        ceff_f=float(d["ceff_uf"]) * 1e-6, esr_ohm=float(d["esr_ohm"]),
+        vout_v=float(d["vout_v"]), dcgain_db=float(d["dc_loop_gain_db"]),
+        f0_hz=num(d["f_crossover_hz"]),
+        phase_at_f0_deg=None if pm is None else pm - 180.0,
+        f180_hz=num(d["f_180_hz"]),
+        gain_at_f180_db=None if gm is None or math.isinf(gm) else -gm,
+        resurgence_db=num(d["resurgence_db"]),
+        variant=d["variant"], phase=d["phase"],
+        ssr_cmd=d["ssr_cmd"], ssr_v=float(d["ssr_v"]),
+        fb_v=float(d["fb_v"]), isup_a=float(d["isup_ma"]) * 1e-3,
+        load_model=d["load_model"], rload_ohm=float(d["rload_ohm"]),
+    )
 
 
 def anchor_deltas(*pairs: tuple[float, float]) -> list[tuple]:
@@ -1063,21 +1092,7 @@ class TestCommittedRecordCrossCheckReplaysUnchanged(unittest.TestCase):
             for r in csv.DictReader(fh):
                 if (r["variant"], r["phase"]) != ("device", "anchor"):
                     continue
-                pm, gm = num(r["phase_margin_deg"]), num(r["gain_margin_db"])
-                rows.append(row(
-                    corner_id=r["corner_id"], corner=r["process"],
-                    temp_c=float(r["temp_c"]), vin_v=float(r["vin_v"]),
-                    iload_a=float(r["iload_ma"]) * 1e-3,
-                    ceff_f=float(r["ceff_uf"]) * 1e-6, esr_ohm=float(r["esr_ohm"]),
-                    vout_v=float(r["vout_v"]), dcgain_db=float(r["dc_loop_gain_db"]),
-                    f0_hz=num(r["f_crossover_hz"]),
-                    phase_at_f0_deg=None if pm is None else pm - 180.0,
-                    f180_hz=num(r["f_180_hz"]),
-                    gain_at_f180_db=None if math.isinf(gm) else -gm,
-                    resurgence_db=num(r["resurgence_db"]),
-                    phase="anchor", ssr_cmd=r["ssr_cmd"], ssr_v=float(r["ssr_v"]),
-                    fb_v=float(r["fb_v"]), isup_a=float(r["isup_ma"]) * 1e-3,
-                    load_model=r["load_model"], rload_ohm=float(r["rload_ohm"])))
+                rows.append(row_from_csv(r, num=num, allow_missing_gm=False))
         return rows
 
     @classmethod
@@ -1872,31 +1887,12 @@ class TestCommittedZeroVoltRampBucket(unittest.TestCase):
     @classmethod
     def rows(cls) -> list:
         """The committed matrix as `Row`s: `csv_row()` read back."""
-        out = []
         matrix = record_compare.load(cls.RECORD, cls.KEY_FIELDS,
                                      _TB.parent / "records")
-        for d in matrix.values():
-            num = record_compare.parse_num
-            pm, gm = num(d["phase_margin_deg"]), num(d["gain_margin_db"])
-            out.append(row(
-                corner_id=d["corner_id"], corner=d["process"],
-                temp_c=float(d["temp_c"]), vin_v=float(d["vin_v"]),
-                iload_a=float(d["iload_ma"]) * 1e-3,
-                ceff_f=float(d["ceff_uf"]) * 1e-6,
-                esr_ohm=float(d["esr_ohm"]),
-                vout_v=float(d["vout_v"]),
-                dcgain_db=float(d["dc_loop_gain_db"]),
-                f0_hz=num(d["f_crossover_hz"]),
-                phase_at_f0_deg=None if pm is None else pm - 180.0,
-                f180_hz=num(d["f_180_hz"]),
-                gain_at_f180_db=None if gm is None or math.isinf(gm) else -gm,
-                resurgence_db=num(d["resurgence_db"]),
-                variant=d["variant"], phase=d["phase"],
-                ssr_cmd=d["ssr_cmd"], ssr_v=float(d["ssr_v"]),
-                fb_v=float(d["fb_v"]), isup_a=float(d["isup_ma"]) * 1e-3,
-                load_model=d["load_model"],
-                rload_ohm=float(d["rload_ohm"])))
-        return out
+        return [
+            row_from_csv(d, num=record_compare.parse_num, allow_missing_gm=True)
+            for d in matrix.values()
+        ]
 
     def table(self) -> list[str]:
         lines, _ = sweep.record.ab_table(self.rows())
