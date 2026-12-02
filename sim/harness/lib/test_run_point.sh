@@ -157,8 +157,8 @@ else
 fi
 
 # --- T5: the same failure via the REAL xargs fan-out shape -----------------
-# The three PVT-sweep callers (current-limit, enable-shutdown, soft-start)
-# never call harness_run_point() in-process -- they run it inside
+# The PVT-sweep caller (soft-start) never calls harness_run_point()
+# in-process -- it runs it inside
 # `xargs -P "$JOBS" -I{} bash -c 'run_point $0'`, a fresh bash process per
 # point that only inherits *exported* functions/variables. This gate's own
 # state (the repo-root lookup, and the helper function that shells out to
@@ -179,41 +179,40 @@ else
   not_ok "T5: the gate fires across the real xargs/bash -c fan-out boundary (rc=$xargs_rc, stderr: $(cat "$WORK/t5.err"))"
 fi
 
-# Each spelling gets fresh output directories, including the two that
-# should produce the same filenames. Keep the original values in the deck.
-# shellcheck source=./corner_sections.sh
-source "$HERE/corner_sections.sh"
-harness_load_corner_sections "$REPO_ROOT"
-DESIGN_INCLUDE=design.ngspice MODEL_LIB=models.ngspice LDO_NETLIST=ldo.spice
-printf '.temp @TEMP_C@\nVs in 0 @VIN_V@\n.end\n' > "$WORK/pvt.spice.in"
-export FAKE_NGSPICE_LOG="$WORK/clean.log"
-
-check_pvt_name() {
+# --- harness_format_corner_id(): canonical temperature spelling (#888) -----
+# Equivalent spellings of one temperature must yield one corner_id, and an
+# invalid temperature must fail with nothing on stdout.
+check_corner_id() {
   local temp="$1" expected="$2" out
-  local WORKDIR="$WORK/decks-$temp" LOG_DIR="$WORK/logs-$temp"
-  mkdir -p "$WORKDIR" "$LOG_DIR"
-  if out="$(harness_run_pvt_point "$WORK/pvt.spice.in" tt "$temp" 3.3)" &&
-      [[ "$out" == "$expected" ]] &&
-      grep -Fxq ".temp $temp" "$WORKDIR/$expected.spice" &&
-      grep -Fxq 'Vs in 0 3.3' "$WORKDIR/$expected.spice" &&
-      cmp -s "$FAKE_NGSPICE_LOG" "$LOG_DIR/$expected.log"; then
-    ok "PVT $temp emits and writes $expected"
+  if out="$(harness_format_corner_id tt "$temp" 3.3)" && [[ "$out" == "$expected" ]]; then
+    ok "corner_id for temp $temp is $expected"
   else
-    not_ok "PVT $temp expected $expected (out=$out)"
+    not_ok "corner_id for temp $temp expected $expected (out=$out)"
   fi
 }
-check_pvt_name 27 tt_27c_3.30v
-check_pvt_name 27.0 tt_27c_3.30v
-check_pvt_name -0.0 tt_0c_3.30v
-check_pvt_name 27.123456 tt_27.123456c_3.30v
+check_corner_id 27 tt_27c_3.30v
+check_corner_id 27.0 tt_27c_3.30v
+check_corner_id -0.0 tt_0c_3.30v
+check_corner_id 27.123456 tt_27.123456c_3.30v
 
-WORKDIR="$WORK/invalid" LOG_DIR="$WORK/invalid"
-mkdir -p "$WORKDIR"
-if harness_run_pvt_point "$WORK/pvt.spice.in" tt invalid 3.3 > /dev/null 2>&1 ||
-    [[ -n "$(ls -A "$WORKDIR")" ]]; then
-  not_ok "invalid temperature reached the deck or log writer"
+if out="$(harness_format_corner_id tt invalid 3.3 2>/dev/null)"; then
+  not_ok "invalid temperature produced a corner_id (out=$out)"
+elif [[ -n "$out" ]]; then
+  not_ok "invalid temperature failed but wrote to stdout (out=$out)"
 else
-  ok "invalid temperature fails before writing a deck or log"
+  ok "invalid temperature fails with no corner_id on stdout"
+fi
+
+# The soft-start driver calls harness_format_corner_id inside
+# `xargs ... bash -c`, so the function must survive the subshell boundary.
+# run_point.sh self-exports it (`export -f harness_format_corner_id`) when
+# sourced; deliberately do NOT re-export it here, or the test would mask
+# removal of that self-export.
+xargs_out="$(printf 'x\n' | xargs -P1 -I{} bash -c 'harness_format_corner_id tt 27.0 3.3' 2>/dev/null)"
+if [[ "$xargs_out" == "tt_27c_3.30v" ]]; then
+  ok "harness_format_corner_id works across the xargs/bash -c boundary"
+else
+  not_ok "harness_format_corner_id across xargs/bash -c (out=$xargs_out)"
 fi
 
 echo
