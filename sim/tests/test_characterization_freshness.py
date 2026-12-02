@@ -9,9 +9,16 @@ Issue #945 moved these suites here out of
 envelope and spec-table suites (issue #251). These cover the selection rule
 (issue #311), the designated-DUT rule (issue #393) and store-backed records
 (issue #597). ``_SyntheticCharacterizationTreeMixin`` is the one synthetic
-``design/netlist`` tree all three suites repoint ``bcr`` at -- the fixture
-each of them used to hand-copy -- so they assert the *rule*, never whichever
-records happen to be committed today.
+``design/netlist`` tree all three suites repoint ``bcr`` and
+``characterization_freshness`` at -- the fixture each of them used to
+hand-copy -- so they assert the *rule*, never whichever records happen to be
+committed today.
+
+Issue #949 moved the production half of #945's seam: the discovery and
+freshness functions these suites exercise now live in the stdlib-only
+sibling ``sim/characterization_freshness.py``, re-exported by identity from
+``build_characterization_report``. ``CharacterizationFreshnessBoundaryTests``
+holds that split.
 
 No PDK, no ngspice, no network -- synthetic trees plus committed text only.
 """
@@ -30,6 +37,7 @@ from pathlib import Path
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
+import characterization_freshness as cf  # noqa: E402  -- needs sim/ on sys.path
 from harness import report as harness_report  # noqa: E402
 from harness import testbench as harness_testbench  # noqa: E402
 
@@ -41,6 +49,47 @@ from test_build_characterization_report import (  # noqa: E402
     _matrix_row,
     bcr,
 )
+from test_ngspice_provenance import top_level_names  # noqa: E402
+
+_FRESHNESS_PATH = SIM_DIR / "characterization_freshness.py"
+
+# The public symbols issue #949 moves out of the report builder, per its own
+# list: the DUT mapping, the snapshot/manifest constants, the discovery,
+# freshness and digest functions, and the two repo-path anchors they read.
+MOVED_SYMBOLS = {
+    "REPO_ROOT",
+    "SIM_DIR",
+    "DUT_CANDIDATES",
+    "DUT_BY_SLUG",
+    "SECTION_HEADER_RE",
+    "LEGACY_SOURCE_RE",
+    "MANIFEST_SUBDIR",
+    "SNAPSHOT_SUBDIR",
+    "RECORD_DUT_PATH_RE",
+    "RECORD_DUT_SHA_RE",
+    "RECORD_INCLUDED_SHA_RE",
+    "expected_dut",
+    "latest_substantive_record",
+    "freshness",
+    "stored_snapshot_manifest",
+    "stored_freshness",
+    "record_freshness",
+    "dut_current_shas",
+}
+# Moved too, but private: not re-exported, and nothing outside the sibling
+# may reach for it.
+MOVED_PRIVATE_NAMES = {"_repo_rel"}
+
+
+def _imported_roots(source: str) -> set[str]:
+    """Top-level package names ``source`` imports, AST-walked."""
+    imported = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    return imported
 
 
 class _SyntheticCharacterizationTreeMixin:
@@ -51,6 +100,12 @@ class _SyntheticCharacterizationTreeMixin:
     ``SLUG``, the one experiment the tree has records for. Every suite maps
     its slug to ``ldo_core``; the current ``error_amp`` is a candidate too so
     a snapshot may include it as a supporting cell.
+
+    Both modules are repointed (issue #949): the functions run from
+    ``characterization_freshness``, so they read *its* globals, while the
+    suites keep patching through ``bcr``. The two share one
+    ``dut_candidates`` / ``dut_by_slug`` object, so an in-place mutation
+    through either module -- ``bcr.DUT_BY_SLUG[...] = ...`` -- reaches both.
 
     ``CORE`` is the current ``ldo_core`` source and ``STALE_CORE`` the
     superseded one (the pre-DR-0033 swap #311 is about); ``AMP`` and
@@ -81,15 +136,18 @@ class _SyntheticCharacterizationTreeMixin:
         for directory in (self.records_dir, self.snapshots_dir, self.manifests_dir):
             directory.mkdir(parents=True)
 
-        for name, value in (
-            ("REPO_ROOT", self.root),
-            ("SIM_DIR", self.root / "sim"),
-            ("DUT_CANDIDATES", {"ldo_core": self.core, "error_amp": self.amp}),
-            ("DUT_BY_SLUG", {self.SLUG: "ldo_core"}),
-        ):
-            original = getattr(bcr, name)
-            setattr(bcr, name, value)
-            self.addCleanup(setattr, bcr, name, original)
+        dut_candidates = {"ldo_core": self.core, "error_amp": self.amp}
+        dut_by_slug = {self.SLUG: "ldo_core"}
+        for module in (cf, bcr):
+            for name, value in (
+                ("REPO_ROOT", self.root),
+                ("SIM_DIR", self.root / "sim"),
+                ("DUT_CANDIDATES", dut_candidates),
+                ("DUT_BY_SLUG", dut_by_slug),
+            ):
+                original = getattr(module, name)
+                setattr(module, name, value)
+                self.addCleanup(setattr, module, name, original)
 
 
 class TestLatestSubstantiveRecordPrefersCurrentDut(
@@ -612,24 +670,23 @@ class TestStoreBackedRecordFreshness(
     def test_the_report_builder_makes_no_network_or_store_call(self):
         """AC: grading a store-backed record reads committed bytes only.
 
-        Asserted structurally rather than by mocking: the module imports no
+        Asserted structurally rather than by mocking: neither the report
+        builder nor the freshness sibling it grades through imports any
         transport or subprocess machinery at all, so there is no code path
-        that could reach the broker.
+        that could reach the broker. Both files are checked (issue #949) so
+        moving the store-backed grading into the sibling cannot smuggle a
+        forbidden import in there.
         """
-        source = _REPORT_PATH.read_text()
-        tree = ast.parse(source)
-        imported = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imported.add(node.module.split(".")[0])
-        self.assertEqual(
-            imported & {"subprocess", "socket", "http", "urllib", "requests", "os"},
-            set(),
-            f"report builder imports a transport/subprocess module: {sorted(imported)}",
-        )
-        self.assertNotIn("klt artifact", source)
+        for path in (_REPORT_PATH, _FRESHNESS_PATH):
+            with self.subTest(module=path.name):
+                source = path.read_text()
+                self.assertEqual(
+                    _imported_roots(source)
+                    & {"subprocess", "socket", "http", "urllib", "requests", "os"},
+                    set(),
+                    f"{path.name} imports a transport/subprocess module",
+                )
+                self.assertNotIn("klt artifact", source)
 
     # -- edge cases ------------------------------------------------------
 
@@ -649,6 +706,20 @@ class TestStoreBackedRecordFreshness(
             ("fresh", "error_amp", None),
         )
         self.assertEqual(bcr.latest_substantive_record(self.SLUG)[0], record)
+
+    def test_an_in_place_mapping_patch_through_bcr_reaches_the_sibling(self):
+        """The functions run in ``characterization_freshness``, so the
+        synthetic tree repoints both modules at the *same* mapping objects
+        (issue #949): an in-place patch through ``bcr`` -- the idiom above --
+        is what the sibling's ``expected_dut()`` then reads. Repointing the
+        two at equal-but-separate dicts would leave the sibling's view stale
+        while every assertion above still passed, since selection falls back
+        to the newest measurement either way.
+        """
+        self.assertIs(bcr.DUT_BY_SLUG, cf.DUT_BY_SLUG)
+        self.assertIs(bcr.DUT_CANDIDATES, cf.DUT_CANDIDATES)
+        bcr.DUT_BY_SLUG[self.SLUG] = "error_amp"
+        self.assertEqual(cf.expected_dut(self.SLUG), "error_amp")
 
     def test_a_record_designating_another_dut_is_unknown_not_matched(self):
         """Issue #393's rule, carried over: a record that measured the core
@@ -716,6 +787,92 @@ class TestStoreBackedRecordFreshness(
         )
         self.assertEqual(
             bcr.latest_substantive_record(self.SLUG), (record, snapshot)
+        )
+
+
+class CharacterizationFreshnessBoundaryTests(unittest.TestCase):
+    """Issue #949: record discovery and freshness are a stdlib-only sibling
+    the report builder re-exports by identity, not a subsystem still mixed
+    into the builder next to verdict extraction and rendering. Same shape as
+    ``ProvenanceBoundaryTests`` (issue #930)."""
+
+    def test_the_sibling_declares_exactly_the_symbols_moved_out_of_the_builder(self):
+        self.assertEqual(set(cf.__all__), MOVED_SYMBOLS)
+
+    def test_the_sibling_defines_every_moved_symbol_itself(self):
+        """What it declares, it owns: nothing in ``__all__`` is itself a
+        re-export from somewhere else."""
+        self.assertEqual(set(cf.__all__) - top_level_names(cf), set())
+
+    def test_every_moved_symbol_is_reachable_through_the_builder(self):
+        """``bcr.<name>`` still reaches each moved symbol: the same object,
+        which is the surface ``render()`` and the synthetic-tree suites use."""
+        for name in sorted(MOVED_SYMBOLS):
+            with self.subTest(symbol=name):
+                self.assertIs(getattr(bcr, name), getattr(cf, name))
+
+    def test_the_builder_re_exports_exactly_the_siblings_public_surface(self):
+        """The builder's ``from characterization_freshness import ...`` block
+        names every entry of ``__all__`` and nothing else, so a symbol added
+        to the sibling's surface cannot quietly go un-re-exported."""
+        re_exported = set()
+        for node in ast.parse(_REPORT_PATH.read_text()).body:
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module == "characterization_freshness"
+            ):
+                re_exported.update(alias.name for alias in node.names)
+        self.assertEqual(re_exported, MOVED_SYMBOLS)
+
+    def test_the_builder_no_longer_defines_any_moved_symbol(self):
+        """A split moves code; a copy would leave the originals behind."""
+        still_defined = top_level_names(bcr) & (
+            MOVED_SYMBOLS | MOVED_PRIVATE_NAMES
+        )
+        self.assertEqual(still_defined, set())
+
+    def test_the_private_helper_stays_encapsulated_in_the_sibling(self):
+        self.assertIn("_repo_rel", top_level_names(cf))
+        self.assertFalse(hasattr(bcr, "_repo_rel"))
+
+    def test_the_sibling_is_a_stdlib_only_leaf(self):
+        self.assertLessEqual(
+            _imported_roots(_FRESHNESS_PATH.read_text()),
+            {"__future__", "hashlib", "json", "pathlib", "re"},
+        )
+
+    def test_the_builder_no_longer_imports_the_freshness_only_stdlib_modules(self):
+        """``hashlib`` and ``json`` existed in the builder solely for the
+        moved functions; they move with them."""
+        self.assertEqual(
+            _imported_roots(_REPORT_PATH.read_text()) & {"hashlib", "json"},
+            set(),
+        )
+
+    def test_importing_the_sibling_loads_neither_the_builder_nor_the_harness(self):
+        """A stdlib-only leaf, in a fresh interpreter: importing it must not
+        drag the report builder (and through it the spec-table parser) or
+        any harness module along."""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, characterization_freshness; "
+                "loaded = sorted(m for m in sys.modules "
+                "if m.startswith('harness') or m in "
+                "{'build_characterization_report', 'check_spec_table'}); "
+                "assert not loaded, loaded",
+            ],
+            capture_output=True,
+            text=True,
+            cwd=str(SIM_DIR),
+            check=False,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            "import characterization_freshness reached another module:\n"
+            + result.stderr,
         )
 
 
