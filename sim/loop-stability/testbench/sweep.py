@@ -60,6 +60,7 @@ import argparse
 import concurrent.futures
 import csv
 import datetime as _dt
+import json
 import math
 import os
 import shutil
@@ -79,6 +80,7 @@ from harness.corners import build_grid, resolve_corners, supply_points  # noqa: 
 from harness.loader import load_script  # noqa: E402
 from harness.loop_margin import (  # noqa: E402
     AC_DEC,
+    ACCEPTED_ROWS_FILENAME,
     F_START,
     F_STOP,
     GM_MIN_DB,
@@ -389,6 +391,41 @@ def write_matrix_csv(path: Path, rows: list[Row]) -> None:
                     "FAIL" if r.resurges else "PASS",
                 ]
             )
+
+
+def write_accepted_rows(path: Path, rows: list[Row]) -> None:
+    """The rows this sweep ACCEPTED, for a caller that ran it as a subprocess.
+
+    `sim/soft-start-loop-gain/`'s anchor cross-check re-runs this sweep
+    (`--no-write`) and joins its own anchor rows against the result. Only
+    this sweep knows which attempt at a corner counted: a corner that missed
+    the regulating DC branch gets one seeded retry, and its rejected first
+    attempt stays on disk as ``<corner-id>.log`` beside the retry's
+    ``<corner-id>_dcseed.log``. A caller re-deriving rows from the logs by
+    filename admits the rejected attempt under the real corner id and cannot
+    match the accepted retry at all (issue #974). This file is the accepted
+    set, as this sweep selected it, under the canonical corner id.
+
+    Full precision, deliberately unlike ``write_matrix_csv``: the cross-check
+    judges movements of a few 0.01 deg / dB, and these are already the
+    shared ``Row`` properties' own values. An infinite gain margin (no -180
+    deg crossing in band) is written as JSON ``Infinity``; both ends of this
+    file are this repo's own Python.
+    """
+    with path.open("w") as fh:
+        json.dump(
+            [
+                {
+                    "corner_id": r.corner_id, "ceff_f": r.ceff_f, "esr_ohm": r.esr_ohm,
+                    "vout_v": r.vout_v, "f0_hz": r.f0_hz,
+                    "pm_deg": r.pm_deg, "gm_db": r.gm_db,
+                }
+                for r in rows
+            ],
+            fh,
+            indent=1,
+        )
+        fh.write("\n")
 
 
 def axis_table(rows: list[Row], axis: str, label: str, fmt) -> list[str]:
@@ -725,6 +762,13 @@ def main() -> int:
                 print(f"  {pvt.corner_id:<22} worst PM {pm_str(w):>7} deg  "
                       f"GM {gm_str(w):>7} dB  at {w.config_id}  "
                       f"[regulating-branch DC seed]")
+
+    # The accepted set, exposed before any verdict on it: a caller that ran
+    # this sweep as a subprocess (the soft-start anchor cross-check, #974)
+    # takes its reference from THIS file, never from the logs -- so a corner
+    # that failed both attempts is simply absent, and every other corner of
+    # this partial run is still comparable.
+    write_accepted_rows(workdir / ACCEPTED_ROWS_FILENAME, rows)
 
     if failures:
         print("\nFATAL: simulation failures:", file=sys.stderr)

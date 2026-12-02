@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import math
 import os
 import re
@@ -492,6 +493,148 @@ class TestRecordWriteIsAppendOnly(unittest.TestCase):
             # the first run's evidence survived intact
             self.assertEqual("# first\n", path.read_text())
 
+
+class TestAcceptedRowsExposure(unittest.TestCase):
+    """The sweep exposes the rows it ACCEPTED, before any verdict on them (#974).
+
+    `sim/soft-start-loop-gain/`'s anchor cross-check re-runs this sweep as a
+    subprocess and joins its anchor rows against the result. Only this sweep
+    knows which attempt at a corner counted: one that missed the regulating
+    DC branch keeps its rejected first attempt at ``<corner>.log`` beside its
+    seeded retry at ``<corner>_dcseed.log``, so by filename the rejected rows
+    answer to the real corner id and the accepted retry answers to none. The
+    accepted set is therefore written to the scratch directory after the
+    retry and BEFORE the failure exit -- the ordering under test: a partial
+    run still exposes every other corner and nothing from the failed one.
+    Drives ``main()`` itself with ``run_point`` stubbed; no PDK, no ngspice,
+    nothing written outside a tempdir.
+    """
+
+    PLAIN = "tt_27c_3.30v"
+    MISSED = "ff_27c_3.30v"
+    MISS = ("10/1 points did not settle on the regulating DC solution "
+            "(|VOUT - 1.8 V| > 10%); first is 50mA_1uF_50mohm at VOUT = 1.56863 V.")
+
+    def setUp(self):
+        # Chosen so that no record-format rounding reproduces them: the
+        # matrix CSV stores PM/GM to two decimals and frequencies to six
+        # significant digits, and the cross-check judges movements of a few
+        # 0.01 deg / dB against these very values.
+        self.plain = row(phase_at_f0_deg=-134.673456789123,
+                         gain_at_f180_db=-13.934956789123,
+                         f0_hz=310015.123456789)
+        self.rejected = row(corner_id=self.MISSED, corner="ff", vout_v=1.56863,
+                            phase_at_f0_deg=-110.5, gain_at_f180_db=-7.25,
+                            f0_hz=250000.5)
+        self.seeded = row(corner_id=self.MISSED, corner="ff",
+                          phase_at_f0_deg=-129.543210987654,
+                          gain_at_f180_db=-20.751234567891,
+                          f0_hz=410000.25)
+
+    @staticmethod
+    def _raw_log(r: "sweep.Row") -> str:
+        """One corner's raw log: the ``ROW`` line its deck echoes."""
+        def opt(v):
+            return "" if v is None else repr(v)
+        return ("ROW "
+                f"iload_a={r.iload_a:g} ceff_f={r.ceff_f:g} esr_ohm={r.esr_ohm:g} "
+                f"vout_v={r.vout_v:g} dcgain_db={r.dcgain_db:g} f0_hz={opt(r.f0_hz)} "
+                f"phase_at_f0_deg={opt(r.phase_at_f0_deg)} f180_hz={opt(r.f180_hz)} "
+                f"gain_at_f180_db={opt(r.gain_at_f180_db)} "
+                f"f0_rising_hz={opt(r.f0_rising_hz)} resurgence_db={opt(r.resurgence_db)}\n")
+
+    def _sweep(self, tmp: Path, *, retry_lands: bool):
+        """Drive ``main()`` (``--no-write --backend local``) over tt+ff at 27 C.
+
+        ``ff_27c_3.30v`` misses the regulating branch on its first attempt, as
+        the archived record's ``ff_125c_3.63v`` did; ``retry_lands`` decides
+        whether its seeded retry settles. Every attempt leaves the raw log the
+        real ``run_point`` would, so the scratch directory holds what a real
+        partial run leaves. Returns ``(exit code, the sweep's work directory)``.
+        """
+        seen = {}
+
+        def fake_run_point(pvt, pdk, iloads, ceffs, esrs, ac_dec, workdir, logdir,
+                           dc_seed=""):
+            seen["workdir"] = workdir
+            suffix = "_dcseed" if dc_seed else ""
+            if pvt.corner_id == self.PLAIN:
+                logged, kept, err = [self.plain], [self.plain], None
+            elif dc_seed and retry_lands:
+                logged, kept, err = [self.seeded], [self.seeded], None
+            else:
+                # the first attempt, or a retry that missed again: logged, void
+                logged, kept, err = [self.rejected], [], self.MISS
+            (logdir / f"{pvt.corner_id}{suffix}.log").write_text(
+                "".join(self._raw_log(r) for r in logged))
+            return pvt, kept, err
+
+        pdk = Pdk(path=tmp / "root" / "gf180mcuD", variant="gf180mcuD", source="test")
+        argv = ["sweep.py", "--corners", "tt", "ff", "--temps", "27", "--supply-tol", "0",
+                "--loads-ma", "50", "--caps-uf", "1", "--esrs", "0.05",
+                "--no-write", "--backend", "local", "-j", "1"]
+        with unittest.mock.patch.object(sweep.sys, "argv", argv), \
+                unittest.mock.patch.object(sweep, "REPO_ROOT", tmp), \
+                unittest.mock.patch.object(sweep, "find_pdk", lambda: pdk), \
+                unittest.mock.patch.object(sweep.deck, "require_fresh_netlists", lambda: ""), \
+                unittest.mock.patch.object(sweep.shutil, "which", lambda _: "/usr/bin/ngspice"), \
+                unittest.mock.patch.object(sweep, "git_provenance",
+                                           lambda _: {"dirty": False, "short": "abc1234"}), \
+                unittest.mock.patch.object(sweep, "print_provenance_banner",
+                                           lambda *a, **k: None), \
+                unittest.mock.patch.object(sweep, "run_point", fake_run_point), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = sweep.main()
+        return code, seen["workdir"]
+
+    def _exposed(self, workdir: Path) -> list[dict]:
+        path = workdir / sweep.ACCEPTED_ROWS_FILENAME
+        self.assertTrue(path.is_file(), f"{path.name} was not written")
+        with path.open() as fh:
+            return json.load(fh)
+
+    def test_a_partial_run_exposes_its_accepted_corners_before_the_failure_exit(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            code, workdir = self._sweep(Path(tmpdir), retry_lands=False)
+            exposed = self._exposed(workdir)
+            kept = sorted(p.name for p in workdir.glob("*.log"))
+        self.assertEqual(code, 2)
+        self.assertEqual([e["corner_id"] for e in exposed], [self.PLAIN])
+        self.assertEqual((exposed[0]["pm_deg"], exposed[0]["gm_db"], exposed[0]["f0_hz"]),
+                         (self.plain.pm_deg, self.plain.gm_db, self.plain.f0_hz))
+        # Both attempts' raw logs are still there as evidence; neither is a
+        # reference.
+        self.assertEqual(kept, [f"{self.MISSED}.log", f"{self.MISSED}_dcseed.log",
+                                f"{self.PLAIN}.log"])
+
+    def test_a_successful_retry_is_exposed_under_the_real_corner_id(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            code, workdir = self._sweep(Path(tmpdir), retry_lands=True)
+            by_corner = {e["corner_id"]: e for e in self._exposed(workdir)}
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(by_corner), sorted([self.PLAIN, self.MISSED]))
+        self.assertEqual((by_corner[self.MISSED]["pm_deg"], by_corner[self.MISSED]["gm_db"]),
+                         (self.seeded.pm_deg, self.seeded.gm_db))
+        self.assertNotEqual(by_corner[self.MISSED]["pm_deg"], self.rejected.pm_deg)
+
+    def test_the_exposed_values_are_full_precision_not_record_format(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / sweep.ACCEPTED_ROWS_FILENAME
+            sweep.write_accepted_rows(path, [self.plain, row(f0_hz=None, phase_at_f0_deg=None)])
+            with path.open() as fh:
+                exposed = json.load(fh)
+        pm, gm, f0 = exposed[0]["pm_deg"], exposed[0]["gm_db"], exposed[0]["f0_hz"]
+        # Exactly the Row's own values -- not the matrix CSV's two-decimal /
+        # six-significant-digit spellings of them.
+        self.assertEqual((pm, gm, f0), (self.plain.pm_deg, self.plain.gm_db, self.plain.f0_hz))
+        self.assertNotEqual(pm, float(sweep.pm_str(self.plain)))
+        self.assertNotEqual(gm, float(sweep.gm_str(self.plain)))
+        self.assertNotEqual(f0, float(f"{self.plain.f0_hz:.6g}"))
+        # An absent crossover stays absent; an absent -180 deg crossing stays
+        # an infinite gain margin, which is a value and not a missing one.
+        self.assertEqual((exposed[1]["f0_hz"], exposed[1]["pm_deg"], exposed[1]["gm_db"]),
+                         (None, None, math.inf))
 
 
 class TestKltRequestShape(unittest.TestCase):

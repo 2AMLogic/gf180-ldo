@@ -1098,7 +1098,15 @@ class TestCommittedRecordCrossCheckReplaysUnchanged(unittest.TestCase):
 
     @classmethod
     def same_host_rows(cls) -> dict:
-        """The re-run's ROW lines, as `run_loop_stability_here` reduces them."""
+        """The re-run's ROW lines, reduced by filename as its own run did.
+
+        This record predates the re-run exposing its accepted set (#974), so
+        its evidence is the raw logs alone, and reduced by filename those
+        also carry the two void attempts at `ff_125c_3.63v` -- a corner the
+        anchor has no row at, which is why every shared point below is an
+        accepted one. `run_loop_stability_here` no longer reads the logs;
+        that selection is `TestSameHostReferenceIsTheAcceptedSet`.
+        """
         out = {}
         for log in sorted((_TB.parent / "corners" / cls.RECORD
                            / "loop-stability-rerun").glob("*.log")):
@@ -1118,6 +1126,9 @@ class TestCommittedRecordCrossCheckReplaysUnchanged(unittest.TestCase):
         anchor = self.anchor_rows()
         committed = sweep.read_committed_ls_matrix()
         self.assertEqual(len(anchor), 620)
+        # The corner whose both attempts the re-run voided is not one the
+        # anchor measured, so the 620 shared points join accepted rows only.
+        self.assertNotIn("ff_125c_3.63v", {r.corner_id for r in anchor})
         for label, other, n, wpm, wgm, wf0_pct in (
             ("same host", self.same_host_rows(), 620, 0.013, 0.021, 0.044),
             ("committed", committed, 496, 0.730, 0.250, 1.457),
@@ -1130,6 +1141,169 @@ class TestCommittedRecordCrossCheckReplaysUnchanged(unittest.TestCase):
                 self.assertAlmostEqual(got_pm, wpm, places=3)
                 self.assertAlmostEqual(got_gm, wgm, places=3)
                 self.assertAlmostEqual(100 * got_f0, wf0_pct, places=3)
+
+
+def ls_row(corner_id: str, process: str = "tt", **kw) -> loop_margin.Row:
+    """A `sim/loop-stability/` row: one 50 mA / 1 uF / 1 mOhm point."""
+    base = dict(corner=process, temp_c=27.0, vin_v=3.3, iload_a=0.05, ceff_f=1e-6,
+                esr_ohm=0.001, vout_v=1.8, dcgain_db=138.0, f0_hz=3e5,
+                phase_at_f0_deg=-130.0, f180_hz=8e5, gain_at_f180_db=-12.0,
+                f0_rising_hz=None, resurgence_db=None)
+    base.update(kw)
+    return _ls.Row(corner_id=corner_id, **base)
+
+
+def ls_row_line(r: loop_margin.Row) -> str:
+    """The ``ROW`` line a loop-stability deck echoes for one point."""
+    def opt(v):
+        return "" if v is None else repr(v)
+    return ("ROW "
+            f"iload_a={r.iload_a:g} ceff_f={r.ceff_f:g} esr_ohm={r.esr_ohm:g} "
+            f"vout_v={r.vout_v:g} dcgain_db={r.dcgain_db:g} f0_hz={opt(r.f0_hz)} "
+            f"phase_at_f0_deg={opt(r.phase_at_f0_deg)} f180_hz={opt(r.f180_hz)} "
+            f"gain_at_f180_db={opt(r.gain_at_f180_db)} "
+            f"f0_rising_hz={opt(r.f0_rising_hz)} resurgence_db={opt(r.resurgence_db)}\n")
+
+
+class TestSameHostReferenceIsTheAcceptedSet(unittest.TestCase):
+    """The same-host reference is what the re-run ACCEPTED, by corner id (#974).
+
+    `run_loop_stability_here` re-runs `sim/loop-stability/` as a subprocess
+    and joins this bench's anchor rows against the result. A corner that
+    missed the regulating DC branch leaves its REJECTED first attempt at
+    `<corner>.log` and its seeded retry at `<corner>_dcseed.log`, so a
+    reference re-derived from the logs by filename admits the rejected rows
+    under the real corner id and can never match the retry. Record
+    `20260910-015601-2387ece` is the reproduction: `ff_125c_3.63v` failed both
+    attempts at VOUT 1.56863 V, and the filename-based reader handed back its
+    20 rejected rows beside the 620 accepted ones -- harmless there only
+    because the anchor has no row at that corner. The reference is now the
+    accepted set the re-run itself exposes; the logs are copied as evidence
+    only.
+
+    The subprocess is stubbed and the scratch directory is built with the
+    loop-stability sweep's own `write_accepted_rows`, so writer and reader
+    are exercised as the two scripts use them. No simulator runs.
+    """
+
+    RERUN = "20260910-023846-2387ece"       # the archived re-run's own id
+    PLAIN = "tt_27c_3.30v"
+    MISSED = "ff_125c_3.63v"
+    CFG = (1e-6, 0.001)
+    REJECTED_VOUT = 1.56863
+
+    def setUp(self):
+        self.plain = ls_row(self.PLAIN, phase_at_f0_deg=-134.673456789123,
+                            gain_at_f180_db=-10.854512345678, f0_hz=308807.123456789)
+        self.rejected = ls_row(self.MISSED, "ff", temp_c=125.0, vin_v=3.63,
+                               vout_v=self.REJECTED_VOUT, phase_at_f0_deg=-110.5,
+                               gain_at_f180_db=-7.25, f0_hz=250000.5)
+        self.seeded = ls_row(self.MISSED, "ff", temp_c=125.0, vin_v=3.63,
+                             phase_at_f0_deg=-129.543210987654,
+                             gain_at_f180_db=-20.751234567891, f0_hz=410000.25)
+
+    def _rerun(self, tmp: Path, *, retry_lands: bool, expose: bool = True):
+        """Replay the cross-check against a re-run whose ``MISSED`` corner missed.
+
+        ``retry_lands``: its seeded retry settled, so the corner is accepted
+        under its own id; otherwise both attempts are void. ``expose=False``
+        leaves no accepted-rows file behind, as a sweep older than #974 does.
+        Returns ``(rows, error, the copied-evidence directory)``.
+        """
+        rerun = tmp / "sim" / ".work" / "loop-stability" / self.RERUN
+        rerun.mkdir(parents=True)
+        (rerun / f"{self.PLAIN}.log").write_text(ls_row_line(self.plain))
+        (rerun / f"{self.MISSED}.log").write_text(ls_row_line(self.rejected))
+        (rerun / f"{self.MISSED}_dcseed.log").write_text(
+            ls_row_line(self.seeded if retry_lands else self.rejected))
+        if expose:
+            _ls.write_accepted_rows(
+                rerun / _ls.ACCEPTED_ROWS_FILENAME,
+                [self.plain, self.seeded] if retry_lands else [self.plain])
+        console = SimpleNamespace(
+            stdout=f"record id : {self.RERUN} (NOT WRITTEN: --no-write)\n",
+            stderr="FATAL: simulation failures:\n", returncode=2)
+        args = SimpleNamespace(supply_tol=0.1, ac_dec=400, jobs=1, in_flight=1)
+        logdir = tmp / "logs"
+        logdir.mkdir()
+        with unittest.mock.patch.object(sweep, "REPO_ROOT", tmp), \
+                unittest.mock.patch.object(sweep.subprocess, "run",
+                                           lambda *a, **k: console), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            rows, err = sweep.run_loop_stability_here(args, tmp / "work", logdir,
+                                                      ["tt", "ff"], [27.0, 125.0])
+        return rows, err, logdir / "loop-stability-rerun"
+
+    def test_a_successful_retry_is_the_reference_at_the_original_corner_id(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows, err, _ = self._rerun(Path(tmpdir), retry_lands=True)
+        self.assertIsNone(err)
+        self.assertEqual(sorted(rows), [(self.MISSED, *self.CFG), (self.PLAIN, *self.CFG)])
+        ref = rows[(self.MISSED, *self.CFG)]
+        self.assertEqual((ref["pm_deg"], ref["gm_db"], ref["f0_hz"]),
+                         (self.seeded.pm_deg, self.seeded.gm_db, self.seeded.f0_hz))
+        # The rejected first attempt at `<corner>.log` is nowhere in it.
+        self.assertNotIn(self.rejected.pm_deg, [r["pm_deg"] for r in rows.values()])
+        self.assertNotIn(self.REJECTED_VOUT, [r["vout_v"] for r in rows.values()])
+
+    def test_two_failed_attempts_supply_no_reference_for_that_corner(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows, err, _ = self._rerun(Path(tmpdir), retry_lands=False)
+        self.assertIsNone(err)
+        self.assertEqual(sorted(rows), [(self.PLAIN, *self.CFG)])
+        self.assertNotIn(self.rejected.pm_deg, [r["pm_deg"] for r in rows.values()])
+        self.assertNotIn(self.REJECTED_VOUT, [r["vout_v"] for r in rows.values()])
+
+    def test_a_valid_corner_of_the_same_partial_run_stays_comparable(self):
+        anchor = sweep.Row(corner_id=self.PLAIN, corner="tt", temp_c=27.0, vin_v=3.3,
+                           iload_a=0.05, ceff_f=1e-6, esr_ohm=0.001, vout_v=1.8,
+                           dcgain_db=138.0, f0_hz=self.plain.f0_hz * 1.0001,
+                           phase_at_f0_deg=self.plain.phase_at_f0_deg - 0.01,
+                           f180_hz=8e5, gain_at_f180_db=self.plain.gain_at_f180_db - 0.02,
+                           f0_rising_hz=None, phase="anchor")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows, err, _ = self._rerun(Path(tmpdir), retry_lands=False)
+        self.assertIsNone(err)
+        ok, wpm, wgm, wf0, n, mism = sweep.xcheck_verdict(sweep.compare_anchor([anchor], rows))
+        self.assertEqual((ok, n, mism), (True, 1, []))
+        self.assertAlmostEqual(wpm, 0.01, places=9)
+        self.assertAlmostEqual(wgm, 0.02, places=9)
+        self.assertAlmostEqual(wf0, 1e-4, places=9)
+
+    def test_without_the_exposed_set_the_logs_are_kept_and_nothing_is_inferred(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows, err, evidence = self._rerun(Path(tmpdir), retry_lands=True, expose=False)
+            kept = sorted(p.name for p in evidence.glob("*.log"))
+            console = (evidence.parent / "loop-stability-rerun.console.log").is_file()
+        self.assertIsNone(rows)
+        self.assertIn(_ls.ACCEPTED_ROWS_FILENAME, err)
+        self.assertEqual(kept, [f"{self.MISSED}.log", f"{self.MISSED}_dcseed.log",
+                                f"{self.PLAIN}.log"])
+        self.assertTrue(console)
+
+    def test_an_exposed_set_with_nothing_in_it_is_an_error_not_an_empty_reference(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            rerun = tmp / "sim" / ".work" / "loop-stability" / self.RERUN
+            rerun.mkdir(parents=True)
+            _ls.write_accepted_rows(rerun / _ls.ACCEPTED_ROWS_FILENAME, [])
+            args = SimpleNamespace(supply_tol=0.1, ac_dec=400, jobs=1, in_flight=1)
+            console = SimpleNamespace(stdout=f"record id : {self.RERUN}\n", stderr="")
+            (tmp / "logs").mkdir()
+            with unittest.mock.patch.object(sweep, "REPO_ROOT", tmp), \
+                    unittest.mock.patch.object(sweep.subprocess, "run",
+                                               lambda *a, **k: console), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rows, err = sweep.run_loop_stability_here(args, tmp / "work", tmp / "logs",
+                                                          ["tt"], [27.0])
+        self.assertIsNone(rows)
+        self.assertIsNotNone(err)
+
+    def test_both_benches_name_the_exposed_set_the_same(self):
+        for mod in (sweep, _ls):
+            self.assertIs(mod.ACCEPTED_ROWS_FILENAME, loop_margin.ACCEPTED_ROWS_FILENAME)
 
 
 class TestPoleZeroFit(unittest.TestCase):

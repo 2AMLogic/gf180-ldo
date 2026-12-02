@@ -183,6 +183,12 @@ ROW_FIELDS = (
     "resurgence_db",
 )
 
+# The file `sim/loop-stability/`'s sweep writes its ACCEPTED rows to, in its
+# scratch directory, for a caller that ran it as a subprocess: the
+# soft-start anchor cross-check reads it instead of re-deriving a reference
+# from the logs by filename (issue #974). One name, read by both benches.
+ACCEPTED_ROWS_FILENAME = "accepted-rows.json"
+
 
 def nan_or(tok: str) -> float:
     """``parse_opt_float(tok)``, but an unparsable token becomes NaN. A

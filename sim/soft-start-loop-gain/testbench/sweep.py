@@ -67,6 +67,7 @@ import argparse
 import concurrent.futures
 import csv
 import datetime as _dt
+import json
 import math
 import os
 import re
@@ -128,9 +129,9 @@ _LS_PATH = REPO_ROOT / "sim" / "loop-stability" / "testbench" / "sweep.py"
 # `resurges` are inherited, not restated.
 # `sim/tests/test_soft_start_loop_gain.py` asserts that BOTH benches read
 # these same objects.
-from harness import loop_margin  # noqa: E402
 from harness.loop_margin import (  # noqa: E402
     AC_DEC,
+    ACCEPTED_ROWS_FILENAME,
     F_START,
     F_STOP,
     GM_MIN_DB,  # noqa: F401  (re-export: sim/tests assert sweep.GM_MIN_DB)
@@ -816,26 +817,39 @@ def run_loop_stability_here(args, workdir: Path, logdir: Path, corners, temps,
     rerun_dir = REPO_ROOT / "sim" / ".work" / "loop-stability" / m.group(1)
     if not rerun_dir.is_dir():
         return None, f"the re-run left no logs at {rerun_dir}"
-    rows: dict[tuple, dict] = {}
+    # Both attempts' raw logs are evidence and are kept whole -- including a
+    # retried corner's first attempt, which is NOT what was accepted.
     dest = logdir / "loop-stability-rerun"
     dest.mkdir(parents=True, exist_ok=True)
     for log in sorted(rerun_dir.glob("*.log")):
         shutil.copyfile(log, dest / log.name)
-        corner_id = log.stem
-        for line in log.read_text().splitlines():
-            if not line.startswith("ROW "):
-                continue
-            f = loop_margin.parse_row_fields(line)
-            rows[(corner_id, float(f["ceff_f"]), float(f["esr_ohm"]))] = {
-                "vout_v": parse_opt_float(f["vout_v"]),
-                "f0_hz": parse_opt_float(f["f0_hz"]),
-                "pm_deg": (None if parse_opt_float(f["phase_at_f0_deg"]) is None
-                           else 180.0 + parse_opt_float(f["phase_at_f0_deg"])),
-                "gm_db": (math.inf if parse_opt_float(f["gain_at_f180_db"]) is None
-                          else -parse_opt_float(f["gain_at_f180_db"])),
-            }
+    # The reference is the accepted set the re-run itself exposes, never a
+    # selection re-derived here from log filenames (issue #974): a corner
+    # that missed the regulating branch leaves its REJECTED first attempt at
+    # `<corner-id>.log` and its retry at `<corner-id>_dcseed.log`, so by
+    # filename the rejected rows answer to the real corner id and the
+    # accepted retry answers to none. The re-run has already applied the one
+    # VOUT test that decides, at full precision; nothing is inferred here if
+    # it exposed nothing.
+    exposed = rerun_dir / ACCEPTED_ROWS_FILENAME
+    if not exposed.is_file():
+        return None, (f"the re-run exposed no accepted rows at {exposed}; its logs "
+                      "are kept, but which attempt counted is not theirs to say")
+    try:
+        with exposed.open() as fh:
+            accepted = json.load(fh)
+    except ValueError as exc:
+        return None, f"the re-run's accepted rows at {exposed} do not parse: {exc}"
+    rows: dict[tuple, dict] = {}
+    for rec in accepted:
+        rows[(rec["corner_id"], float(rec["ceff_f"]), float(rec["esr_ohm"]))] = {
+            "vout_v": float(rec["vout_v"]),
+            "f0_hz": None if rec["f0_hz"] is None else float(rec["f0_hz"]),
+            "pm_deg": None if rec["pm_deg"] is None else float(rec["pm_deg"]),
+            "gm_db": float(rec["gm_db"]),
+        }
     if not rows:
-        return None, "the re-run produced no ROW lines"
+        return None, "the re-run accepted no rows"
     return rows, None
 
 
