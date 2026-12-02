@@ -11,6 +11,10 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-02
 
+- **Issue #964** (closed): Share one frequency-axis check across soft-start attribution calculations
+- **PR #967**: fix(sim): read every attribution difference from one validated curve pairing
+- **Issue #968** (closed): Split layout/drclvs.py: extract the DRC stages into drc_stage.py
+- **PR #969**: refactor: move the DRC stages out of drclvs.py into drc_stage
 - **Issue #955** (closed): Split layout/drclvs.py: extract the cell registry into drclvs_cells.py
 - **PR #963**: refactor: move layout cell specifications and registry into drclvs_cells
 - **Issue #961** (closed): Share the CSV row conversion in the two soft-start matrix replay tests
