@@ -8,6 +8,11 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-02
+
+- **PR #946**: test: extract freshness suites into test_characterization_freshness
+- **Issue #945** (closed): Split sim/tests/test_build_characterization_report.py: extract freshness and record-selection suites into test_characterization_freshness.py
+
 ### 2026-12-01
 
 - **PR #942**: refactor: split record_writer tests into test_record_writer.py and retire two private re-exports
