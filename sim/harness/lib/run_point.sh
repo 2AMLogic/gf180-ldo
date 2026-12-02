@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
 # Shared "substitute deck template, run ngspice, check the log for fatal
-# lines" driver for the per-PVT-point sweep testbenches:
+# lines" driver for the standalone bash deck drivers:
 #
 #   sim/soft-start/testbench/run.sh
+#   sim/op-point-sanity/testbench/run.sh
+#   sim/devchar/lib/devchar.sh   (dc_run(); see below)
 #
 # (current-limit's and enable-shutdown's bash drivers were removed in #595;
 # those benches run through their klt_run.py.) The standalone testbenches
 # (deliberately standalone rather than
 # sim/harness/ fragments -- see their own headers) each drove an
 # independent copy of the same substitute/run/fatal-check body. This file
-# is the single implementation, following the same shape as
-# sim/devchar/lib/devchar.sh's dc_run() but generalized with an explicit
-# deck/log path pair instead of dc_run's build-dir/tag convention: these
-# testbenches already compute a per-point `corner_id` used for both the
-# deck/log filenames and the fan-out's stdout line, and that computation
+# is the single implementation: it took the shape of sim/devchar/lib/
+# devchar.sh's dc_run() (#193) and generalized it with an explicit deck/log
+# path pair instead of dc_run's build-dir/tag convention, since the PVT
+# sweep testbenches already compute a per-point `corner_id` used for both
+# the deck/log filenames and the fan-out's stdout line, and that computation
 # (which varies per script -- soft-start folds a cap/ESR/Rload triple into
-# it) is left to each caller.
+# it) is left to each caller. dc_run() kept its own copy of the body until
+# #966 and now delegates here too: it passes its deck path as the corner_id
+# (so the FATAL diagnostics name its own artifacts) and discards the stdout
+# echo, leaving exactly one shell implementation of the run/check body.
 #
 # Usage from a testbench's run.sh:
 #
@@ -36,8 +41,9 @@
 
 # This file's own location gives every caller's repo root for free, so the
 # ladder-exhaustion check below (issue #317) needs no cooperation from the
-# sourcing script -- unlike FATAL_LOG_PATTERN, which each caller pulls via
-# sim/harness/lib/pdk_discover.sh and exports itself. Exported (a plain env
+# sourcing script -- unlike FATAL_LOG_PATTERN, which each caller pulls from
+# sim/harness/runner.py (via sim/harness/lib/pdk_discover.sh, or devchar's
+# dc_init()) and exports itself. Exported (a plain env
 # var, not a function) because harness_run_point() runs inside callers'
 # `xargs -P "$JOBS" -I{} bash -c 'run_point $0'` fan-out -- a fresh bash
 # process per point -- and only exported state crosses that boundary; a
