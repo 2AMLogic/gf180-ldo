@@ -929,76 +929,6 @@ def run_pdk_drc(
     }
 
 
-def run_raw_pdk_drc_parity(
-    pdk: Pdk, spec: CellSpec, gds: Path, run_dir: Path, log: Path
-) -> dict:
-    """The pre-#784 raw ``klayout -b -r`` deck run, kept only for parity.
-
-    Issue #784 retires this invocation from the flow but requires that,
-    before it goes, both routes be shown to reach the same verdict and
-    rule-category count on each cell. ``--parity-raw-deck`` re-runs this
-    alongside stage 4 and compares; once the three cells' parity is
-    recorded, this function is the reference anyone can re-run -- the raw
-    path is evidence, not the flow.
-    """
-    driver = pdk.klayout_dir / "drc" / "gf180mcu.drc"
-    report = run_dir / f"{spec.cell}.raw-parity.lyrdb"
-    switches = {
-        "input": str(gds),
-        "report": str(report),
-        "topcell": spec.top_cell,
-        **native_drc_deck_vars(pdk),
-    }
-    cmd = ["klayout", "-b", "-r", str(driver)]
-    for key, value in switches.items():
-        cmd += ["-rd", f"{key}={value}"]
-    env, pmap_provenance = deck_env(run_dir)
-    run_logged(cmd, log, "raw PDK DRC deck (parity)", env=env)
-    if not report.is_file():
-        raise StageError(f"the raw PDK DRC deck produced no report at {report}")
-
-    text = report.read_text()
-    categories = set(re.findall(r"<category>\s*<name>([^<]+)</name>", text))
-    items = text.count("<item>")
-    if not categories:
-        raise StageError(
-            f"the raw PDK DRC deck ran but registered ZERO rule categories "
-            f"({report})."
-        )
-    return {
-        "categories": categories,
-        "violations": items,
-        "pmap": pmap_provenance,
-    }
-
-
-def check_raw_parity(native: dict, raw: dict, spec: CellSpec, run_dir: Path) -> str:
-    """Assert the klt native-deck run and the raw run agree; describe it.
-
-    Same verdict (violations count) and the same category-name set. A
-    difference is a hard error: per the issue's canary clause it must be
-    filed upstream with both outputs, not waved through.
-    """
-    if native["violations"] != raw["violations"]:
-        raise StageError(
-            f"raw-vs-klt DRC parity failed for {spec.key}: the raw deck "
-            f"reported {raw['violations']} violation(s), the klt native "
-            f"run {native['violations']} -- see {run_dir}"
-        )
-    if native["category_names"] != raw["categories"]:
-        only_klt = sorted(native["category_names"] - raw["categories"])
-        only_raw = sorted(raw["categories"] - native["category_names"])
-        raise StageError(
-            f"raw-vs-klt DRC parity failed for {spec.key}: the rule-category "
-            f"sets differ (klt-only {only_klt[:5]}, raw-only "
-            f"{only_raw[:5]}) -- see {run_dir}"
-        )
-    return (
-        f"verdict equal ({native['violations']} violation(s) both ways), "
-        f"{len(raw['categories'])} rule categories both ways"
-    )
-
-
 # --------------------------------------------------------------------------
 # stage 5/6 -- LVS
 # --------------------------------------------------------------------------
@@ -1434,14 +1364,6 @@ def run(args: argparse.Namespace) -> int:
             f"the PDK DRC deck reported {pdk_drc['violations']} violation(s); "
             f"see {pdk_drc['report']}"
         )
-    if args.parity_raw_deck:
-        raw = run_raw_pdk_drc_parity(
-            pdk, spec, stage_gds, run_dir, run_dir / "pdk-drc-raw-parity.log"
-        )
-        parity = check_raw_parity(pdk_drc, raw, spec, run_dir)
-        summary["raw_deck_parity"] = parity
-        summary["pmap"] = raw["pmap"]
-        print(f"      parity    : raw klayout run agrees -- {parity}")
 
     # ---- 5. ERC supply spec + intact run (cells that register one) -------
     # Issue #785: emit the cell's supply spec from the committed GDS, run
@@ -1756,8 +1678,6 @@ a re-run mints a new record rather than editing this one.
 {coverage_row('klt drc curated deck', klt.get('coverage') or {})}
 {coverage_row('PDK deck (klt, engine klayout)', drc.get('coverage') or {})}
 
-{('Raw-deck parity: ' + summary['raw_deck_parity'] + '.') if summary.get('raw_deck_parity') else ''}
-
 Schematic netlist: {summary['netlist_devices']} device line(s), exported in
 xschem's `lvs_netlist` form from `{schematic_rel}`.
 {erc_section(summary) if summary.get("erc") else ""}
@@ -1836,14 +1756,6 @@ def main(argv: list[str] | None = None) -> int:
              "klt report pins by content hash, so it never changes as a "
              "side effect -- re-run with --record afterwards to refresh "
              "the reports",
-    )
-    parser.add_argument(
-        "--parity-raw-deck", action="store_true",
-        help="also run the retired raw `klayout -b -r` PDK DRC invocation "
-             "and hard-fail unless it reaches the same verdict and "
-             "rule-category set as the klt native-deck stage (the "
-             "migration check issue #784 requires before the raw path "
-             "goes)",
     )
     parser.add_argument(
         "--keep", action="store_true",
