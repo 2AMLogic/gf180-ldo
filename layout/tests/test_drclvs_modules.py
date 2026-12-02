@@ -5,13 +5,9 @@
 
 No PDK, klayout or xschem required.
 
-Issue #837 split two self-contained subsystems out of the DRC/LVS driver --
-the LVS negative controls (``layout/lvs_controls.py``) and the ``klt erc``
-supply stage (``layout/erc_stage.py``) -- onto a shared base
-(``layout/drclvs_common.py``). ``layout/tests/test_lvs_controls.py`` and
-``layout/tests/test_erc_stage.py`` still reach every moved symbol through
-``drclvs.<name>``, which is the surface the split promised to keep; what
-these tests hold is the structure that makes it a split rather than a copy:
+The DRC/LVS driver re-exports the cell registry, LVS negative controls,
+ERC supply stage and their shared base. These tests cover the module
+boundaries and the names callers access through ``drclvs.<name>``:
 
 - each sibling declares exactly the public symbols the issue moves, and the
   driver re-exports each one as the very same object while defining none of
@@ -34,11 +30,26 @@ LAYOUT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LAYOUT_DIR))
 
 import drclvs  # noqa: E402
+import drclvs_cells  # noqa: E402
 import drclvs_common  # noqa: E402
 import erc_stage  # noqa: E402
 import lvs_controls  # noqa: E402
 
-# The public symbols issue #837 moves out of the driver, per destination.
+# The public symbols moved out of the driver, per destination.
+CELL_SYMBOLS = {
+    "TESTCELL_DIR",
+    "PASSIVES_DIR",
+    "PASS_ARRAY_DIR",
+    "DIVIDER_DIR",
+    "SIM_NETLIST_DIR",
+    "LVS_ROUTES",
+    "CellSpec",
+    "TESTCELL_SPEC",
+    "PASSIVES_SPEC",
+    "PASS_ARRAY_SPEC",
+    "DIVIDER_SPEC",
+    "CELLS",
+}
 CONTROL_SYMBOLS = {
     "REQUIRED_CONTROL_TAGS",
     "Control",
@@ -86,11 +97,16 @@ def top_level_names(module) -> set[str]:
             names.update(
                 target.id for target in node.targets if isinstance(target, ast.Name)
             )
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
     return names
 
 
 class DeclaredSurfaceTests(unittest.TestCase):
     """Each sibling's ``__all__`` is exactly the issue's list of moved symbols."""
+
+    def test_the_registry_declares_the_symbols_moved_out_of_the_driver(self):
+        self.assertCountEqual(drclvs_cells.__all__, CELL_SYMBOLS)
 
     def test_the_controls_declare_the_symbols_moved_out_of_the_driver(self):
         self.assertEqual(set(lvs_controls.__all__), CONTROL_SYMBOLS)
@@ -106,7 +122,7 @@ class ReExportTests(unittest.TestCase):
     """``drclvs.<name>`` still reaches every moved symbol: the same object."""
 
     def test_every_moved_symbol_is_reachable_through_the_driver(self):
-        for module in (drclvs_common, lvs_controls, erc_stage):
+        for module in (drclvs_cells, drclvs_common, lvs_controls, erc_stage):
             for name in module.__all__:
                 with self.subTest(module=module.__name__, symbol=name):
                     self.assertIs(getattr(drclvs, name), getattr(module, name))
@@ -114,7 +130,7 @@ class ReExportTests(unittest.TestCase):
     def test_the_driver_no_longer_defines_any_moved_symbol(self):
         """A split moves code; a copy would leave the originals behind."""
         still_defined = top_level_names(drclvs) & (
-            CONTROL_SYMBOLS | ERC_SYMBOLS | SHARED_SYMBOLS
+            CELL_SYMBOLS | CONTROL_SYMBOLS | ERC_SYMBOLS | SHARED_SYMBOLS
         )
         self.assertEqual(still_defined, set())
 
@@ -149,6 +165,26 @@ class ImportBoundaryTests(unittest.TestCase):
             cwd=str(LAYOUT_DIR),
             check=False,
         )
+
+    def test_the_registry_imports_without_the_driver_or_divider_modules(self):
+        result = self.probe(
+            "import sys, drclvs_cells\n"
+            "deferred = {'drclvs', 'divider_record_note', 'divider_plan', "
+            "'divider_area_estimate'}\n"
+            "loaded = deferred.intersection(sys.modules)\n"
+            "assert not loaded, loaded\n"
+            "print(drclvs_cells.DIVIDER_SPEC.record_notes())"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Matching, as drawn", result.stdout)
+
+    def test_the_registry_does_not_import_subprocess_directly(self):
+        tree = ast.parse(Path(drclvs_cells.__file__).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                self.assertNotIn("subprocess", [alias.name for alias in node.names])
+            elif isinstance(node, ast.ImportFrom):
+                self.assertNotEqual(node.module, "subprocess")
 
     def test_the_erc_stage_imports_without_the_driver(self):
         result = self.probe(

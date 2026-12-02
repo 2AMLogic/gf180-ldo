@@ -13,8 +13,8 @@ whole contract through ``drclvs.<name>``. Two groups:
 - what ``drclvs.write_record()`` renders from the run's summary:
   ``erc_result_rows`` and ``erc_section``.
 
-``CellSpec`` -- the driver's type -- is imported for annotations only,
-because the driver imports this module.
+The cell registry uses ``ErcSpec`` when constructing its entries. The
+stage imports the registry's ``CellSpec`` only for type checking.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from drclvs_common import (  # noqa: E402
 )
 
 if TYPE_CHECKING:
-    from drclvs import CellSpec
+    from drclvs_cells import CellSpec
 
 __all__ = [
     "ERC_REPORTS_DIR",
