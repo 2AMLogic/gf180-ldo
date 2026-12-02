@@ -1305,6 +1305,65 @@ class TestSameHostReferenceIsTheAcceptedSet(unittest.TestCase):
         for mod in (sweep, _ls):
             self.assertIs(mod.ACCEPTED_ROWS_FILENAME, loop_margin.ACCEPTED_ROWS_FILENAME)
 
+    def test_the_archived_replays_re_run_reproduces_its_reference_bit_for_bit(self):
+        """Record `20260910-015601-2387ece`'s re-run, end to end through the new path.
+
+        Its evidence predates the exposed set, but its accepted corners' raw
+        logs are real ngspice output. Parsed by the sweep's own
+        `rows_from_log` (the VOUT test included), written by
+        `write_accepted_rows` and read back by `run_loop_stability_here`,
+        they must reproduce bit for bit the reference the committed replay
+        fixture reduces from the same logs, and that replay's own verdict.
+        That is the claim that full precision survives the subprocess
+        boundary on real values -- not a claim about any live run. The corner
+        the archived console reports void after both attempts, `ff_125c_3.63v`,
+        is left out of the accepted set by name.
+        """
+        record = TestCommittedRecordCrossCheckReplaysUnchanged
+        archived = _TB.parent / "corners" / record.RECORD / "loop-stability-rerun"
+        void = {"ff_125c_3.63v"}
+        grid = {p.corner_id: p for p in _ls.build_grid(
+            _ls.resolve_corners(list(_ls.PROCESS_CORNERS)), list(_ls.TEMPS_C),
+            _ls.supply_points(_ls.NOMINAL_SUPPLY_V, _ls.SUPPLY_TOL))}
+        accepted = []
+        for log in sorted(archived.glob("*.log")):
+            if log.stem in void or log.stem.endswith("_dcseed"):
+                continue
+            pts, err = _ls.rows_from_log(grid[log.stem], log.read_text(), 10, log)
+            self.assertIsNone(err, log.name)
+            accepted.extend(pts)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            rerun = tmp / "sim" / ".work" / "loop-stability" / record.RECORD
+            rerun.mkdir(parents=True)
+            _ls.write_accepted_rows(rerun / _ls.ACCEPTED_ROWS_FILENAME, accepted)
+            console = SimpleNamespace(
+                stdout=f"record id : {record.RECORD} (NOT WRITTEN: --no-write)\n", stderr="")
+            (tmp / "logs").mkdir()
+            with unittest.mock.patch.object(sweep, "REPO_ROOT", tmp), \
+                    unittest.mock.patch.object(sweep.subprocess, "run",
+                                               lambda *a, **k: console), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rows, err = sweep.run_loop_stability_here(
+                    SimpleNamespace(supply_tol=0.1, ac_dec=400, jobs=1, in_flight=1),
+                    tmp / "work", tmp / "logs", list(_ls.PROCESS_CORNERS), list(_ls.TEMPS_C))
+        self.assertIsNone(err)
+        self.assertEqual(len(rows), 620)
+        self.assertFalse(any(k[0].startswith("ff_125c_3.63v") for k in rows))
+        expected = {k: v for k, v in record.same_host_rows().items()
+                    if k[0] not in void and not k[0].endswith("_dcseed")}
+        self.assertEqual(set(rows), set(expected))
+        for key, ref in expected.items():
+            self.assertEqual((rows[key]["f0_hz"], rows[key]["pm_deg"], rows[key]["gm_db"]),
+                             (ref["f0_hz"], ref["pm_deg"], ref["gm_db"]))
+        ok, wpm, wgm, wf0, n, mism = sweep.xcheck_verdict(
+            sweep.compare_anchor(record.anchor_rows(), rows))
+        self.assertEqual((ok, n, mism), (True, 620, []))
+        self.assertAlmostEqual(wpm, 0.013, places=3)
+        self.assertAlmostEqual(wgm, 0.021, places=3)
+        self.assertAlmostEqual(100 * wf0, 0.044, places=3)
+
 
 class TestPoleZeroFit(unittest.TestCase):
     """The attribution's arithmetic, against a known answer."""
