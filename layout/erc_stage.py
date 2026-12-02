@@ -2,7 +2,7 @@
 """The ``klt erc`` supply stage (issue #785) and the run record's ERC parts.
 
 Relocated verbatim from ``layout/drclvs.py`` by issue #837, which re-exports
-every public name here; ``layout/tests/test_drclvs.py`` still exercises the
+every public name here; ``layout/tests/test_erc_stage.py`` still exercises the
 whole contract through ``drclvs.<name>``. Two groups:
 
 - the stage, for a cell whose ``CellSpec`` registers an ``ErcSpec``:
