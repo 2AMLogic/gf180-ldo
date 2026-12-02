@@ -4,12 +4,27 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Archives
 
+- [2026-10](work_log/WORK_LOG_2026-10.md)
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 
 ## Entries
 
 ### 2026-12-02
 
+- **Issue #955** (closed): Split layout/drclvs.py: extract the cell registry into drclvs_cells.py
+- **PR #963**: refactor: move layout cell specifications and registry into drclvs_cells
+- **Issue #961** (closed): Share the CSV row conversion in the two soft-start matrix replay tests
+- **PR #962**: test(sim): share CSV row conversion in soft-start replay tests
+- **Issue #958** (closed): Remove dead harness_run_pvt_point() in sim/harness/lib/run_point.sh: both callers were removed in #595
+- **PR #960**: refactor(sim): remove dead harness_run_pvt_point wrapper
+- **Issue #956** (closed): Split sim/tests/test_harness.py: move deck, pvt_log, and load-sink suites into dedicated test modules
+- **PR #959**: refactor: split deck, pvt_log, and load-sink suites out of test_harness.py
+- **Issue #949** (closed): Split sim/build_characterization_report.py: extract record discovery and freshness into characterization_freshness.py
+- **PR #952**: refactor: extract characterization freshness into characterization_freshness.py
+- **Issue #950** (closed): Split layout/tests/test_drclvs.py: extract LVS-control and ERC-stage suites into test_lvs_controls.py and test_erc_stage.py
+- **PR #951**: test: split LVS-control and ERC-stage suites out of test_drclvs.py
+- **Issue #926** (closed): Remove the retired raw-deck DRC parity path from drclvs.py: #784's migration gate has discharged
+- **PR #947**: refactor: drop retired --parity-raw-deck DRC parity path and its tests
 - **PR #946**: test: extract freshness suites into test_characterization_freshness
 - **Issue #945** (closed): Split sim/tests/test_build_characterization_report.py: extract freshness and record-selection suites into test_characterization_freshness.py
 
@@ -580,10 +595,4 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 - **PR #342**: layout: make testcell gen_gds.py assertions audible via _fail()
 - **Issue #296** (closed): layout: testcell's gen_gds.py assertions are silent — klayout -b -r swallows SystemExit
-
-### 2026-10-02
-
-- **PR #341**: spec: ratify DR-0026 per operator review, correct header (#261)
-- **Issue #303** (closed): PR #267 / DR-0028's branch-supply gating costs 5-7 dB of PSRR at the two corners the ratified row already fails
-- **Issue #261** (closed): process: PR #258 (DR-0026 proposal) merged without the loom:operator human-approval gate every prior DR-ratification PR received
 
