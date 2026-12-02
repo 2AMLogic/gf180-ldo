@@ -646,6 +646,31 @@ FB_CAP_LADDER_F = (10e-15, 100e-15, 1e-12, 3e-12, 10e-12, 30e-12, 100e-12,
                    300e-12, 1e-9)
 
 
+def curve_difference(num: list[tuple[float, float, float]],
+                     den: list[tuple[float, float, float]]):
+    """(f, d|T| dB, dphase deg) at every sample two T(f) curves share, or ``None``.
+
+    ``num``/``den`` are ``run_curve`` outputs (f, |T| dB, phase deg) for two
+    decks. The whole pair is checked against one frequency tolerance BEFORE
+    any difference is taken, and every number reported for that pair -- the
+    extrema, the pole/zero fit and the fixed-frequency table -- is read from
+    this one sequence (#964), so a pair one of them refuses, none of them
+    reports. ``None`` when either curve is empty, their lengths differ, or
+    any sample's frequencies disagree.
+
+    Each row carries ``num``'s frequency, ``|T_num| - |T_den|`` in dB and
+    ``phase_num - phase_den`` in degrees.
+    """
+    if len(num) != len(den) or not num:
+        return None
+    out = []
+    for (fa, ma, pa), (fb_, mb, pb) in zip(num, den):
+        if abs(fa - fb_) > 1e-9 * max(fa, 1.0):
+            return None
+        out.append((fa, ma - mb, pa - pb))
+    return out
+
+
 def _sub(curve: list[tuple[float, float, float]], n: int = 160):
     """Log-uniform subsample of a T(f) curve, for the fit below."""
     if len(curve) <= n:
@@ -654,28 +679,25 @@ def _sub(curve: list[tuple[float, float, float]], n: int = 160):
     return [curve[int(i * step)] for i in range(n)]
 
 
-def fit_pole_zero(num: list[tuple[float, float, float]],
-                  den: list[tuple[float, float, float]]):
-    """Fit ``k*(1+jf/fz)/(1+jf/fp)`` to the ratio of two measured T(f) curves.
+def fit_pole_zero(pts):
+    """Fit ``k*(1+jf/fz)/(1+jf/fp)`` to one ``curve_difference`` sequence.
 
-    ``num``/``den`` are ``run_curve`` outputs (f, |T| dB, phase deg) for two
-    decks that differ in exactly one coupling. Their ratio is, for a single
-    added R-C on a node, exactly one pole and one zero, so this fit is a
-    statement the data can refute: the residual is reported alongside the fit
-    and a bad residual means the single-pole/zero reading is wrong, not that
-    the numbers should be trusted anyway.
+    ``pts`` is what `curve_difference` made of two decks that differ in
+    exactly one coupling: (f, d|T| dB, dphase deg) per shared sample. Their
+    ratio is, for a single added R-C on a node, exactly one pole and one
+    zero, so this fit is a statement the data can refute: the residual is
+    reported alongside the fit and a bad residual means the
+    single-pole/zero reading is wrong, not that the numbers should be
+    trusted anyway.
 
-    Returns ``(k_db, fz, fp, rms_residual_db_deg)`` or ``None`` if the two
-    curves do not share a frequency axis.
+    Returns ``(k_db, fz, fp, rms_residual_db_deg)`` or ``None`` for an
+    incomparable pair (``pts`` is ``None``). The subsample is taken from the
+    validated sequence, so it can no longer step over a sample the
+    full-axis check would have refused.
     """
-    a, b = _sub(num), _sub(den)
-    if len(a) != len(b) or not a:
+    if not pts:
         return None
-    pts = []
-    for (fa, ma, pa), (fb_, mb, pb) in zip(a, b):
-        if abs(fa - fb_) > 1e-9 * max(fa, 1.0):
-            return None
-        pts.append((fa, ma - mb, pa - pb))
+    pts = _sub(pts)
     lo = min(f for f, _, _ in pts if f > 0)
     hi = max(f for f, _, _ in pts)
     k_db = pts[0][1]
@@ -710,35 +732,36 @@ def fit_pole_zero(num: list[tuple[float, float, float]],
     return k_db, best[1], best[2], math.sqrt(best[0])
 
 
-def curve_extremes(num, den):
-    """Largest |dB| and |deg| difference between two aligned T(f) curves.
+def curve_extremes(pts):
+    """Largest |dB| and |deg| difference in one ``curve_difference`` sequence.
 
-    Returned as ``(max_dmag_db, f_at_max_dmag, max_dphase_deg, f_at_max)``.
-    This is the primary, model-free number for a sensitivity case: the
-    pole/zero fit below is an interpretation of it, and if this is at the
-    numerical floor there is nothing to interpret.
+    Returned as ``(max_dmag_db, f_at_max_dmag, max_dphase_deg, f_at_max)``,
+    or ``None`` for an incomparable pair (``pts`` is ``None``). This is the
+    primary, model-free number for a sensitivity case: the pole/zero fit
+    above is an interpretation of it, and if this is at the numerical floor
+    there is nothing to interpret.
     """
-    if len(num) != len(den) or not num:
+    if not pts:
         return None
     best_m = best_p = (0.0, 0.0)
-    for (fa, ma, pa), (fb, mb, pb) in zip(num, den):
-        if abs(fa - fb) > 1e-9 * max(fa, 1.0):
-            return None
-        if abs(ma - mb) > abs(best_m[0]):
-            best_m = (ma - mb, fa)
-        if abs(pa - pb) > abs(best_p[0]):
-            best_p = (pa - pb, fa)
+    for f, dm, dp in pts:
+        if abs(dm) > abs(best_m[0]):
+            best_m = (dm, f)
+        if abs(dp) > abs(best_p[0]):
+            best_p = (dp, f)
     return best_m[0], best_m[1], best_p[0], best_p[1]
 
 
-def delta_table(num, den, decades=(1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7)):
-    """|T| and phase difference between two curves at fixed frequencies."""
-    out = []
-    for target in decades:
-        best = min(num, key=lambda r: abs(math.log10(max(r[0], 1e-12)) - math.log10(target)))
-        mate = min(den, key=lambda r: abs(r[0] - best[0]))
-        out.append((best[0], best[1] - mate[1], best[2] - mate[2]))
-    return out
+def delta_table(pts, decades=(1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7)):
+    """|T| and phase difference at fixed frequencies, nearest sample in log f.
+
+    One ``(f, d|T| dB, dphase deg)`` row per decade, or ``None`` for an
+    incomparable pair (``pts`` is ``None``).
+    """
+    if not pts:
+        return None
+    return [min(pts, key=lambda r: abs(math.log10(max(r[0], 1e-12)) - math.log10(t)))
+            for t in decades]
 
 
 # ---------------------------------------------------------------------------
@@ -1444,11 +1467,12 @@ def run_attribution(worst: Row, grid, pdk, netlists, args, workdir: Path,
         for tag in list(curves):
             if tag == "as-committed":
                 continue
-            ext = curve_extremes(base, curves[tag])
+            pts = curve_difference(base, curves[tag])
+            ext = curve_extremes(pts)
             above_floor = ext is not None and (abs(ext[0]) >= ATTR_FLOOR_DB
                                                or abs(ext[2]) >= ATTR_FLOOR_DEG)
-            fit = fit_pole_zero(base, curves[tag]) if above_floor else None
-            deltas = delta_table(base, curves[tag])
+            fit = fit_pole_zero(pts) if above_floor else None
+            deltas = delta_table(pts)
             out["fits"].append({"tag": tag, "fit": fit, "deltas": deltas,
                                 "extremes": ext, "above_floor": above_floor})
             if ext is None:

@@ -6,8 +6,8 @@
 No PDK, klayout or xschem required.
 
 The DRC/LVS driver re-exports the cell registry, LVS negative controls,
-ERC supply stage and their shared base. These tests cover the module
-boundaries and the names callers access through ``drclvs.<name>``:
+ERC supply stage, DRC stages and their shared base. These tests cover the
+module boundaries and the names callers access through ``drclvs.<name>``:
 
 - each sibling declares exactly the public symbols the issue moves, and the
   driver re-exports each one as the very same object while defining none of
@@ -32,6 +32,7 @@ sys.path.insert(0, str(LAYOUT_DIR))
 import drclvs  # noqa: E402
 import drclvs_cells  # noqa: E402
 import drclvs_common  # noqa: E402
+import drc_stage  # noqa: E402
 import erc_stage  # noqa: E402
 import lvs_controls  # noqa: E402
 
@@ -84,7 +85,21 @@ ERC_SYMBOLS = {
     "erc_result_rows",
     "erc_section",
 }
-SHARED_SYMBOLS = {"LAYOUT_DIR", "REPO_ROOT", "StageError", "repo_arg"}
+DRC_SYMBOLS = {
+    "DRC_REPORTS_DIR",
+    "run_klt_drc",
+    "native_drc_deck_vars",
+    "list_rule_categories",
+    "run_pdk_drc",
+}
+SHARED_SYMBOLS = {
+    "LAYOUT_DIR",
+    "REPO_ROOT",
+    "StageError",
+    "repo_arg",
+    "VARIANT_SWITCHES",
+    "variant_switches",
+}
 
 
 def top_level_names(module) -> set[str]:
@@ -114,6 +129,9 @@ class DeclaredSurfaceTests(unittest.TestCase):
     def test_the_erc_stage_declares_the_symbols_moved_out_of_the_driver(self):
         self.assertEqual(set(erc_stage.__all__), ERC_SYMBOLS)
 
+    def test_the_drc_stage_declares_the_symbols_moved_out_of_the_driver(self):
+        self.assertEqual(set(drc_stage.__all__), DRC_SYMBOLS)
+
     def test_the_shared_base_declares_the_shared_symbols(self):
         self.assertEqual(set(drclvs_common.__all__), SHARED_SYMBOLS)
 
@@ -122,7 +140,9 @@ class ReExportTests(unittest.TestCase):
     """``drclvs.<name>`` still reaches every moved symbol: the same object."""
 
     def test_every_moved_symbol_is_reachable_through_the_driver(self):
-        for module in (drclvs_cells, drclvs_common, lvs_controls, erc_stage):
+        for module in (
+            drclvs_cells, drclvs_common, drc_stage, erc_stage, lvs_controls
+        ):
             for name in module.__all__:
                 with self.subTest(module=module.__name__, symbol=name):
                     self.assertIs(getattr(drclvs, name), getattr(module, name))
@@ -130,7 +150,8 @@ class ReExportTests(unittest.TestCase):
     def test_the_driver_no_longer_defines_any_moved_symbol(self):
         """A split moves code; a copy would leave the originals behind."""
         still_defined = top_level_names(drclvs) & (
-            CELL_SYMBOLS | CONTROL_SYMBOLS | ERC_SYMBOLS | SHARED_SYMBOLS
+            CELL_SYMBOLS | CONTROL_SYMBOLS | DRC_SYMBOLS | ERC_SYMBOLS
+            | SHARED_SYMBOLS
         )
         self.assertEqual(still_defined, set())
 
@@ -141,11 +162,13 @@ class StageErrorTests(unittest.TestCase):
     def test_the_siblings_raise_the_drivers_stage_error_class(self):
         self.assertIs(lvs_controls.StageError, drclvs.StageError)
         self.assertIs(erc_stage.StageError, drclvs.StageError)
+        self.assertIs(drc_stage.StageError, drclvs.StageError)
 
     def test_an_error_raised_in_a_sibling_is_caught_as_the_drivers(self):
         for error in (
             lvs_controls.ControlNotApplicable("the control does not apply"),
             erc_stage.StageError("klt erc failed"),
+            drc_stage.StageError("klt drc failed"),
         ):
             with self.subTest(error=type(error).__name__):
                 with self.assertRaises(drclvs.StageError) as caught:
@@ -194,6 +217,33 @@ class ImportBoundaryTests(unittest.TestCase):
         self.assertEqual(
             result.returncode, 0, "import erc_stage reached the driver:\n"
             + result.stderr,
+        )
+
+    def test_the_drc_stage_imports_without_the_driver_or_the_harness(self):
+        """``CellSpec`` and ``Pdk`` are type-checking-only imports here."""
+        result = self.probe(
+            "import sys, drc_stage\n"
+            "deferred = {'drclvs', 'drclvs_cells'}\n"
+            "loaded = sorted(m for m in sys.modules if m in deferred"
+            " or m.split('.')[0] == 'harness')\n"
+            "assert not loaded, loaded"
+        )
+        self.assertEqual(
+            result.returncode, 0, "import drc_stage reached the driver or the "
+            "harness:\n" + result.stderr,
+        )
+
+    def test_the_shared_base_imports_without_the_driver_or_any_tool(self):
+        """``Pdk`` is a type-checking-only import: stdlib only at runtime."""
+        result = self.probe(
+            "import sys, drclvs_common; "
+            "loaded = sorted(m for m in sys.modules if m == 'drclvs'"
+            " or m.split('.')[0] in ('subprocess', 'harness')); "
+            "assert not loaded, loaded"
+        )
+        self.assertEqual(
+            result.returncode, 0, "import drclvs_common reached the driver or "
+            "a tool:\n" + result.stderr,
         )
 
     def test_the_controls_import_without_the_driver_or_any_tool(self):

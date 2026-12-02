@@ -38,6 +38,7 @@ import io
 import math
 import re
 import sys
+import tempfile
 import unittest
 import unittest.mock
 from collections.abc import Callable, Mapping
@@ -1148,14 +1149,14 @@ class TestPoleZeroFit(unittest.TestCase):
 
     def test_it_recovers_a_known_pole_and_zero(self):
         num, den = self.synth(2e5, 5e4, k_db=0.0)
-        k_db, fz, fp, resid = sweep.fit_pole_zero(num, den)
+        k_db, fz, fp, resid = sweep.fit_pole_zero(sweep.curve_difference(num, den))
         self.assertLess(abs(math.log10(fz / 2e5)), 0.06)
         self.assertLess(abs(math.log10(fp / 5e4)), 0.06)
         self.assertLess(resid, 0.5)
 
     def test_curve_extremes_finds_the_largest_deviation(self):
         num, den = self.synth(2e5, 5e4)
-        dm, f_dm, dp, f_dp = sweep.curve_extremes(num, den)
+        dm, f_dm, dp, f_dp = sweep.curve_extremes(sweep.curve_difference(num, den))
         # H = (1+jf/fz)/(1+jf/fp) tends to fp/fz = 0.25 at high frequency,
         # i.e. -12.04 dB; the extremum is signed, and the check is on its size.
         self.assertLess(abs(abs(dm) - 20 * math.log10(2e5 / 5e4)), 0.5)
@@ -1164,8 +1165,145 @@ class TestPoleZeroFit(unittest.TestCase):
 
     def test_mismatched_axes_are_refused_not_interpolated(self):
         num, den = self.synth(2e5, 5e4)
-        self.assertIsNone(sweep.curve_extremes(num, den[:-1]))
-        self.assertIsNone(sweep.fit_pole_zero(num, den[:-1]))
+        pts = sweep.curve_difference(num, den[:-1])
+        self.assertIsNone(pts)
+        self.assertIsNone(sweep.curve_extremes(pts))
+        self.assertIsNone(sweep.fit_pole_zero(pts))
+        self.assertIsNone(sweep.delta_table(pts))
+
+    def test_an_off_axis_sample_the_fit_subsample_skips_is_refused_everywhere(self):
+        base = [(float(f), 0.0, 0.0) for f in range(1, 321)]
+        off = [(10.5, 40.0, 20.0) if f == 10 else (float(f), 0.0, 0.0)
+               for f in range(1, 321)]
+        self.assertNotIn(off[9], sweep._sub(off))
+        pts = sweep.curve_difference(base, off)
+        self.assertIsNone(pts)
+        self.assertIsNone(sweep.curve_extremes(pts))
+        self.assertIsNone(sweep.fit_pole_zero(pts))
+        self.assertIsNone(sweep.delta_table(pts))
+
+    def test_an_empty_comparison_curve_is_incomparable_not_an_error(self):
+        num, _den = self.synth(2e5, 5e4)
+        pts = sweep.curve_difference(num, [])
+        self.assertIsNone(pts)
+        self.assertIsNone(sweep.curve_extremes(pts))
+        self.assertIsNone(sweep.fit_pole_zero(pts))
+        self.assertIsNone(sweep.delta_table(pts))
+
+    def test_aligned_curves_keep_the_seven_fixed_frequency_deltas(self):
+        num, den = self.synth(2e5, 5e4)
+        table = sweep.delta_table(sweep.curve_difference(num, den))
+        self.assertEqual(len(table), 7)
+        for (f, dm, dp), target in zip(table, (1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7),
+                                       strict=True):
+            self.assertEqual(f, min((r[0] for r in num),
+                                    key=lambda g: abs(math.log10(g) - math.log10(target))))
+            h = complex(1, f / 2e5) / complex(1, f / 5e4)
+            self.assertAlmostEqual(dm, 20 * math.log10(abs(h)), places=9)
+            self.assertAlmostEqual(dp, math.degrees(math.atan2(h.imag, h.real)), places=9)
+
+
+class TestAttributionReportsOneVerdictPerPair(unittest.TestCase):
+    """Issue #964: every difference a sensitivity case reports -- the extrema,
+    the pole/zero fit and the fixed-frequency table -- is read from ONE
+    validated pairing of its two curves. A pair the frequency-axis check
+    refuses gets the incomparable diagnostic on the console and in both
+    record tables, and a number nowhere; the above-floor rule still decides
+    when a comparable pair is fitted. Driven through `run_attribution` with
+    every simulator call stubbed, so the shape of `out["fits"]` is the
+    driver's, not the test's.
+    """
+
+    INCOMPARABLE = "*curves not comparable*"
+
+    def _attribute(self) -> tuple[dict, str]:
+        fs = [10 ** (-2 + i / 100) for i in range(900)]
+
+        def pole_zero(f: float) -> tuple[float, float]:
+            h = complex(1, f / 2e5) / complex(1, f / 5e4)
+            return 20 * math.log10(abs(h)), math.degrees(math.atan2(h.imag, h.real))
+
+        base = [(f, 0.0, 0.0) for f in fs]
+        off_axis = list(base)
+        off_axis[9] = (fs[9] * 1.05, 40.0, 20.0)
+        curves = {
+            "as-committed": base,
+            "above-floor": [(f, *pole_zero(f)) for f in fs],
+            "below-floor": [(f, 0.01, 0.05) for f in fs],
+            "off-axis": off_axis,
+            "binj": [],
+        }
+        worst = row()
+        grid = [SimpleNamespace(corner_id=worst.corner_id)]
+        args = SimpleNamespace(ac_dec=int(sweep.AC_DEC))
+        attributions = tuple(
+            (tag, f"{tag} stand-in", lambda t, tag=tag: t + f"* {tag}\n")
+            for tag in ("above-floor", "below-floor", "off-axis"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            netlists = {v: root / f"{v}.spice" for v in ("device", "binj")}
+            for p in netlists.values():
+                p.write_text("stand-in netlist\n")
+            console = io.StringIO()
+            with \
+                    unittest.mock.patch.object(sweep, "REPO_ROOT", root), \
+                    unittest.mock.patch.object(sweep, "ATTRIBUTIONS", attributions), \
+                    unittest.mock.patch.object(sweep, "run_point",
+                                               lambda *a, **k: (grid[0], [worst], None)), \
+                    unittest.mock.patch.object(sweep, "run_curve",
+                                               lambda *a, **k: root / f"{a[-1]}.log"), \
+                    unittest.mock.patch.object(
+                        sweep, "parse_curve",
+                        lambda p: curves[p.name.removeprefix("attr-").removesuffix("-curve.log")]), \
+                    unittest.mock.patch.object(sweep, "run_fb_cap_ladder",
+                                               lambda *a, **k: {"rungs": []}), \
+                    contextlib.redirect_stdout(console):
+                out = sweep.run_attribution(worst, grid, None, netlists, args,
+                                            root, root, [])
+        return out, console.getvalue()
+
+    def test_every_consumer_reads_the_same_pairing(self):
+        out, console = self._attribute()
+        fits = {f["tag"]: f for f in out["fits"]}
+        self.assertEqual(list(fits), ["above-floor", "below-floor", "off-axis", "binj"])
+
+        above = fits["above-floor"]
+        self.assertTrue(above["above_floor"])
+        self.assertEqual(len(above["extremes"]), 4)
+        self.assertLess(above["fit"][3], 0.5)
+        self.assertEqual(len(above["deltas"]), 7)
+
+        below = fits["below-floor"]
+        self.assertFalse(below["above_floor"])
+        self.assertIsNone(below["fit"])
+        self.assertEqual(len(below["deltas"]), 7)
+
+        for tag in ("off-axis", "binj"):
+            self.assertIsNone(fits[tag]["extremes"], tag)
+            self.assertIsNone(fits[tag]["fit"], tag)
+            self.assertIsNone(fits[tag]["deltas"], tag)
+            self.assertFalse(fits[tag]["above_floor"], tag)
+            self.assertIn(f"T(as-committed)/T({tag}): curves not comparable", console)
+
+    def test_the_record_gives_an_incomparable_pair_the_diagnostic_and_no_numbers(self):
+        out, _console = self._attribute()
+        md = sweep.record.attribution_section(out)
+        self.assertEqual(md.count(self.INCOMPARABLE), 4)
+        fixed = md.split("| ratio | d|T| (dB) | dphase (deg) |", 1)[1]
+        rows = {cells(l)[0]: cells(l)[1:] for l in fixed.splitlines()[2:]
+                if l.startswith("|")}
+        self.assertEqual(list(rows), ["`as-committed / above-floor`",
+                                      "`as-committed / below-floor`",
+                                      "`as-committed / off-axis`",
+                                      "`as-committed / binj`"])
+        for tag in ("above-floor", "below-floor"):
+            dm, dp = rows[f"`as-committed / {tag}`"]
+            self.assertEqual(len(dm.split(", ")), 7, tag)
+            self.assertEqual(len(dp.split(", ")), 7, tag)
+            for cell in dm.split(", ") + dp.split(", "):
+                self.assertRegex(cell, r"^[+-]\d+\.\d{3}$", tag)
+        for tag in ("off-axis", "binj"):
+            self.assertEqual(rows[f"`as-committed / {tag}`"], [self.INCOMPARABLE, ""], tag)
 
 
 def hov(**kw) -> "sweep.HovPoint":

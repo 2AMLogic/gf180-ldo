@@ -76,12 +76,15 @@ it.
 layout/
   drclvs.py                          the one command (see "The stages")
   drclvs_cells.py                    CellSpec and the registry for --cell
+  drc_stage.py                       its DRC stages: 3, klt drc --deck gf180mcu; 4, the PDK's
+                                     own gf180mcu.drc via klt drc --engine klayout
   lvs_controls.py                    its LVS negative controls (topology and parameter): netlist
                                      mutations that MUST mismatch
   erc_stage.py                       its klt erc supply stage (issue #785) and the
                                      run record's ERC rows/section
-  drclvs_common.py                   StageError, repo_arg and the repo/layout roots
-                                     shared by the driver and its siblings
+  drclvs_common.py                   StageError, repo_arg, the repo/layout roots and the
+                                     per-variant metal-stack switches (VARIANT_SWITCHES,
+                                     variant_switches) shared by the driver and its siblings
   lvs_form.py                        renders passives as primitive R/C elements
   floorplan.md                       the floorplan and matching plan (issue #15)
   area_estimate.py                   core-area estimate from design/netlist/
