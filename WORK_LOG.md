@@ -11,6 +11,10 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-02
 
+- **Issue #970** (closed): Avoid repeated matrix scans in the soft-start loop-gain report tables
+- **PR #971**: refactor(sim): drop repeated matrix scans from loop-gain report tables
+- **Issue #966** (closed): Reuse harness_run_point() in sim/devchar/lib/devchar.sh: remove duplicated ngspice runner and ladder-exhaustion helper
+- **PR #972**: refactor: delegate devchar dc_run() to harness_run_point()
 - **Issue #964** (closed): Share one frequency-axis check across soft-start attribution calculations
 - **PR #967**: fix(sim): read every attribution difference from one validated curve pairing
 - **Issue #968** (closed): Split layout/drclvs.py: extract the DRC stages into drc_stage.py
