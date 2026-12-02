@@ -11,6 +11,10 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-02
 
+- **Issue #974** (closed): Use accepted loop-stability rows for the soft-start anchor cross-check
+- **PR #979**: fix(sim): read the same-host anchor reference from the re-run's accepted rows
+- **Issue #975** (closed): Split sim/harness/tb_adapter.py: extract record staging and fail-closed preflight into record_staging.py
+- **PR #978**: refactor: split record staging and fail-closed preflight out of tb_adapter
 - **Issue #970** (closed): Avoid repeated matrix scans in the soft-start loop-gain report tables
 - **PR #971**: refactor(sim): drop repeated matrix scans from loop-gain report tables
 - **Issue #966** (closed): Reuse harness_run_point() in sim/devchar/lib/devchar.sh: remove duplicated ngspice runner and ladder-exhaustion helper

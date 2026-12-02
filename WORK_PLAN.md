@@ -1,7 +1,7 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T14:08:27Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T20:24:06Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -41,8 +41,6 @@ Issues currently being built (`loom:building`).
 - **#302**: soft-start: make the FB-injection element's settled residual supply-independent, so the ratified 50 dB PSRR row closes (DR-0031 / T8)
 - **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin)
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR
-- **#974**: Use accepted loop-stability rows for the soft-start anchor cross-check
-- **#975**: Split sim/harness/tb_adapter.py: extract record staging and fail-closed preflight into record_staging.py
 
 ## PRs Awaiting Review
 
@@ -95,8 +93,8 @@ _None._
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 5 |
-| Held, no other bucket | 12 |
+| In Progress (`loom:building`) | 3 |
+| Held, no other bucket | 11 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 2 |
 | Curated | 16 |
