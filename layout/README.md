@@ -446,10 +446,10 @@ and asserts the deck's declared rule-category **set** via
 `--expect-rule-categories-file` fed by a `--list-rule-categories` listing of
 the same deck under the same switches — so a deck that ran zero (or swapped)
 categories is a hard error, never a clean pass. **This is the DRC number worth
-quoting.** `--parity-raw-deck` re-runs the retired raw invocation beside it
-and hard-fails on any verdict or category-set difference; the three cells'
-parity is recorded in their #784 run records. A `--record` run commits the
-report to `layout/drc/reports/<cell>/<record-id>.drc-klayout.json`.
+quoting.** The retired raw invocation was shown to agree with this route on
+all three cells before it was removed; that parity is recorded in the three
+cells' #784 run records. A `--record` run commits the report to
+`layout/drc/reports/<cell>/<record-id>.drc-klayout.json`.
 
 Quote it from a *record*, not from this file: the category count is a property
 of the deck **as the installed KLayout builds it**, not of the PDK alone, and
@@ -711,9 +711,9 @@ which is newer than stages 4 and 5 here. **Collapsing those two stages into
 `klt` calls was real, available work, but not a free swap** — and it is done
 (#784): stage 4 drives the PDK deck through `klt drc --engine klayout` with
 the declared rule-category set asserted, stage 5 routes per cell (`klt lvs`
-for all three cells), the negative controls run through the
-same route as their stage 5, the raw deck invocation survives as
-`--parity-raw-deck` and all three cells' records show both routes agreeing.
+for all three cells), and the negative controls run through the
+same route as their stage 5; the retired raw DRC invocation was removed
+once all three cells' records showed it agreeing with the klt route.
 `passives` was the last cell on the raw LVS path; it moved once
 [#7030](https://github.com/2AMLogic/klayout-tools/issues/7030) and
 [#7031](https://github.com/2AMLogic/klayout-tools/issues/7031) landed.

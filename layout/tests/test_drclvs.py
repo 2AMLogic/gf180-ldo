@@ -377,42 +377,6 @@ class RunPdkDrcKltTests(unittest.TestCase):
         )
 
 
-class RawDeckParityTests(unittest.TestCase):
-    """check_raw_parity(): a verdict or category-set difference is a hard
-    error, never a silent divergence between the retired raw route and the
-    klt route that replaced it (issue #784's migration gate)."""
-
-    def test_agreement_passes_and_describes_it(self):
-        native = {
-            "violations": 0,
-            "category_names": {"cat.a", "cat.b"},
-        }
-        raw = {"violations": 0, "categories": {"cat.a", "cat.b"}}
-        line = drclvs.check_raw_parity(
-            native, raw, drclvs.CELLS["testcell"], Path("/tmp")
-        )
-        self.assertIn("verdict equal", line)
-        self.assertIn("2 rule categories", line)
-
-    def test_a_verdict_difference_is_a_hard_error(self):
-        native = {"violations": 0, "category_names": {"cat.a"}}
-        raw = {"violations": 2, "categories": {"cat.a"}}
-        with self.assertRaises(drclvs.StageError) as ctx:
-            drclvs.check_raw_parity(
-                native, raw, drclvs.CELLS["testcell"], Path("/tmp")
-            )
-        self.assertIn("parity failed", str(ctx.exception))
-
-    def test_a_category_set_difference_is_a_hard_error(self):
-        native = {"violations": 0, "category_names": {"cat.a", "cat.x"}}
-        raw = {"violations": 0, "categories": {"cat.a", "cat.b"}}
-        with self.assertRaises(drclvs.StageError) as ctx:
-            drclvs.check_raw_parity(
-                native, raw, drclvs.CELLS["testcell"], Path("/tmp")
-            )
-        self.assertIn("cat.x", str(ctx.exception))
-
-
 def lvs_switches_of(cmd: list[str]) -> dict[str, str]:
     """Pull the ``-rd key=value`` switches out of an emitted klayout command."""
     switches = {}
