@@ -21,22 +21,19 @@ from pathlib import Path
 from . import HARNESS_VERSION, corners as corners_mod, report, runner, testbench as tb_mod
 from . import evidence_store as store_mod
 from . import klt_grid
-from . import tb_adapter
+from . import record_staging
 from .pdk import PdkNotFound, find_pdk
 from .runner import NgspiceIdentityMismatch, NgspiceMissing
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO_ROOT / "sim"
 WORK_DIR = SIM_DIR / ".work"
-#: Staging tree for an evidence-writing run before it is stored. Under WORK_DIR,
-#: so git-ignored: these bytes are never committed.
-STAGE_DIR = WORK_DIR / ".stage"
 
 EXIT_OK = 0
 EXIT_CHECK_FAILED = 1
 EXIT_SIM_ERROR = 2
 EXIT_ENVIRONMENT = 3
-EXIT_NOT_STORED = 10
+EXIT_NOT_STORED = record_staging.EXIT_NOT_STORED
 
 
 def _has_manifest(candidate: Path) -> bool:
@@ -381,7 +378,7 @@ def run(args: argparse.Namespace) -> int:
     workdir = WORK_DIR / tb.experiment / record_id
     # The bundle is staged under sim/.work/.stage/<slug>/sim/<slug>/ (same
     # relative layout as the repo, so staged paths are the manifest names).
-    stage_exp = STAGE_DIR / tb.experiment / "sim" / tb.experiment
+    stage_exp = record_staging.stage_experiment_dir(REPO_ROOT, tb.experiment)
     log_dir = None if args.no_write else stage_exp / report.CORNERS_DIR / record_id
 
     if not args.quiet:
@@ -522,7 +519,7 @@ def run(args: argparse.Namespace) -> int:
         # rmtree this replaces also erased every other record id's staged
         # run for the bench, including one kept for retry after a store
         # refusal.
-        tb_adapter.consume_staged_record(
+        record_staging.consume_staged_record(
             REPO_ROOT, tb.experiment, record_id, extra_scratch=(staged_record,))
         print()
         print(f"record    : {records_dir / (record_id + '.md')}")

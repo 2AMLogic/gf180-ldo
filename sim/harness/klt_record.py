@@ -47,14 +47,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import evidence_store as store
-from . import pdk, report
-from . import tb_adapter
+from . import pdk, record_staging, report
 from . import testbench as tbmod
 from .klt_ab import driver_args, parse_params
 
 REPO = Path(__file__).resolve().parents[2]
-#: Evidence could not be stored; nothing was committed (``tb_adapter``'s code).
-EXIT_NOT_STORED = tb_adapter.EXIT_NOT_STORED
+#: Evidence could not be stored; nothing was committed (``record_staging``'s code).
+EXIT_NOT_STORED = record_staging.EXIT_NOT_STORED
 _ROW = re.compile(r"^\s*\|\s*`([^`]+)`\s*\|(.*)\|\s*$")
 
 
@@ -445,8 +444,8 @@ def main(argv=None) -> int:
         raise SystemExit(f"--param {sorted(set(overrides) - set(tb.params))}: not in tb.json params")
     rid = args.record_id
     slug = args.slug
-    stage_exp = tb_adapter.stage_experiment_dir(REPO, slug)
-    corner_dir = tb_adapter.stage_corner_dir(REPO, slug, rid)
+    stage_exp = record_staging.stage_experiment_dir(REPO, slug)
+    corner_dir = record_staging.stage_corner_dir(REPO, slug, rid)
     if not (corner_dir / "summary.csv").is_file():
         raise SystemExit(
             f"no staged run at {corner_dir.relative_to(REPO)}/ (no summary.csv). Run "
@@ -496,7 +495,7 @@ def main(argv=None) -> int:
     # Issue #802: consume only this record's scratch. The bench-wide rmtree
     # this replaces also erased every other record id's staged run for the
     # bench, including one kept for retry after a store refusal.
-    tb_adapter.consume_staged_record(REPO, slug, rid)
+    record_staging.consume_staged_record(REPO, slug, rid)
     print(f"record   : sim/{slug}/records/{rid}.md")
     print(f"manifest : {mpath.relative_to(REPO)}  ({len(files)} objects stored)")
     print(f"committed: {final_snapshot.relative_to(REPO)}"
