@@ -5,7 +5,7 @@ A control is a deliberate corruption of a cell's exported netlist that the
 compare MUST report as a mismatch -- the proof that an LVS ``MATCH`` on the
 intact netlist looked at something (layout/README.md, "The stages").
 Issue #837 moved these controls here from ``layout/drclvs.py``. The driver
-re-exports every public name here, and ``layout/tests/test_drclvs.py``
+re-exports every public name here, and ``layout/tests/test_lvs_controls.py``
 still exercises the whole contract through ``drclvs.<name>``.
 
 Everything here is a pure transformation of netlist text: nothing runs a

@@ -578,7 +578,7 @@ behind a stage-5 `MATCH` that then meant nothing**. `drclvs.py` therefore
   the netlist unchanged, is a hard error (`ControlNotApplicable`), never a
   skipped stage.
 
-`layout/tests/test_drclvs.py` holds that contract without needing a PDK,
+`layout/tests/test_lvs_controls.py` holds that contract without needing a PDK,
 including both directions of the mismatch (MOS controls against the passive
 cell and vice versa).
 

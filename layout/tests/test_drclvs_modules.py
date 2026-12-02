@@ -8,10 +8,10 @@ No PDK, klayout or xschem required.
 Issue #837 split two self-contained subsystems out of the DRC/LVS driver --
 the LVS negative controls (``layout/lvs_controls.py``) and the ``klt erc``
 supply stage (``layout/erc_stage.py``) -- onto a shared base
-(``layout/drclvs_common.py``). ``layout/tests/test_drclvs.py`` still reaches
-every moved symbol through ``drclvs.<name>``, which is the surface the split
-promised to keep; what these tests hold is the structure that makes it a
-split rather than a copy:
+(``layout/drclvs_common.py``). ``layout/tests/test_lvs_controls.py`` and
+``layout/tests/test_erc_stage.py`` still reach every moved symbol through
+``drclvs.<name>``, which is the surface the split promised to keep; what
+these tests hold is the structure that makes it a split rather than a copy:
 
 - each sibling declares exactly the public symbols the issue moves, and the
   driver re-exports each one as the very same object while defining none of
