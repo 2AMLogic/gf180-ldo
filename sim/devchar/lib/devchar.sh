@@ -20,13 +20,18 @@
 
 set -euo pipefail
 
+# dc_run() delegates its substitute / `ngspice -b` / FATAL_LOG_PATTERN /
+# ladder-exhaustion body to harness_run_point() -- the single implementation
+# every standalone bash driver shares (#966); see run_point.sh's header.
+# shellcheck source=../../harness/lib/run_point.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../harness/lib" && pwd)/run_point.sh"
+
 : "${PDK_ROOT:=$HOME/.ciel}"
 : "${PDK:=gf180mcuD}"
 
 DC_MODELS=""
 DC_BUILD=""
 DC_ROOT=""
-DC_FATAL_LOG_PATTERN=""
 
 dc_init() {
   DC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,56 +49,18 @@ dc_init() {
   fi
   mkdir -p "$DC_BUILD"
 
-  # Fatal-condition sentinel: single source of truth is
+  # Fatal-condition sentinel harness_run_point() greps every deck's log for.
+  # The variable name is run_point.sh's contract (it reads $FATAL_LOG_PATTERN,
+  # not a devchar-private copy); the value's single source of truth is
   # sim/harness/runner.py's FATAL_LOG_PATTERN (issue #157).
-  DC_FATAL_LOG_PATTERN="$(python3 - "$DC_ROOT" <<'EOF'
+  FATAL_LOG_PATTERN="$(python3 - "$DC_ROOT" <<'EOF'
 import sys
 sys.path.insert(0, sys.argv[1] + "/..")
 from harness.runner import FATAL_LOG_PATTERN
 print(FATAL_LOG_PATTERN)
 EOF
 )"
-}
-
-# Fails <deck>/<log> against issue #310's DC-continuation-ladder-exhaustion
-# gate -- dc_run() below calls this on every deck it runs, mirroring the
-# gate issue #317 added to sim/harness/lib/run_point.sh's
-# harness_run_point(). Every devchar deck is an `op`/`dc`
-# device-characterization sweep with no `.tran` analysis (checked as of
-# this commit -- see that gate's own analysis-kind exemption), so this
-# always evaluates the ladder-exhaustion phrases in practice today; the
-# exemption check still runs per-deck rather than being hardcoded away, so
-# a future `.tran` devchar deck stays correctly exempt without anyone
-# having to remember this comment.
-#
-# Shells out to sim/harness/runner.py's own
-# _runs_transient_analysis()/_ladder_exhaustion_lines() rather than porting
-# their regexes to bash ERE, so this copy and run_point.sh's cannot drift
-# from runner.py or from each other.
-#
-# Prints the matched offender line(s) to stdout and returns 1 when the
-# ladder was exhausted on a non-`.tran` deck; returns 0 (no output)
-# otherwise.
-_dc_ladder_exhaustion_check() {
-  local deck="$1" log="$2"
-  python3 - "$DC_ROOT" "$deck" "$log" <<'PYEOF'
-import sys
-
-sys.path.insert(0, sys.argv[1] + "/..")
-from harness.runner import _ladder_exhaustion_lines, _runs_transient_analysis
-
-deck_text = open(sys.argv[2]).read()
-if _runs_transient_analysis(deck_text):
-    sys.exit(0)
-
-log_text = open(sys.argv[3]).read()
-exhausted = _ladder_exhaustion_lines(log_text)
-if not exhausted:
-    sys.exit(0)
-for line in exhausted:
-    print(line)
-sys.exit(1)
-PYEOF
+  export FATAL_LOG_PATTERN
 }
 
 # dc_csv_header <outfile> <header-line>
@@ -108,45 +75,34 @@ dc_csv_header() {
 # dc_run <template> <outfile> KEY=VALUE ...
 # Substitutes @KEY@ -> VALUE (plus the always-available @MODELS@ / @OUT@) and
 # runs ngspice in batch mode. The deck itself appends rows to @OUT@.
+#
+# The substitute / `ngspice -b` / FATAL_LOG_PATTERN / ladder-exhaustion body
+# is harness_run_point()'s (#966). The deck path doubles as the corner id so
+# the shared "FATAL: ... on <deck> (see <log>)" diagnostics name this
+# driver's own artifacts; its success echo of that id (the PVT-sweep fan-out's
+# progress line) is discarded, since dc_run() has always been silent on
+# stdout; and its `return 1` becomes the `exit 1` dc_run()'s callers expect
+# (a deck driver, not an xargs worker). FATAL diagnostics go to stderr.
 dc_run() {
   local tmpl="$1"; shift
   local out="$1"; shift
 
   local tag
   tag="$(basename "$tmpl" .sp.in)"
-  local args=("-e" "s|@MODELS@|$DC_MODELS|g" "-e" "s|@OUT@|$out|g")
-  local kv key val
+  local kv val
   for kv in "$@"; do
-    key="${kv%%=*}"
     val="${kv#*=}"
     tag="${tag}_${val}"
-    args+=("-e" "s|@${key}@|${val}|g")
   done
   tag="$(printf '%s' "$tag" | tr -c 'A-Za-z0-9._-' '_')"
 
   local deck="$DC_BUILD/${tag}.sp"
-  sed "${args[@]}" "$tmpl" > "$deck"
-
   local log="$DC_BUILD/${tag}.log"
-  if ! ngspice -b "$deck" > "$log" 2>&1; then
-    echo "FATAL: ngspice failed on $deck (see $log)" >&2
-    tail -30 "$log" >&2
+  if ! harness_run_point "$tmpl" "$deck" "$deck" "$log" \
+    "MODELS=$DC_MODELS" "OUT=$out" "$@" >/dev/null; then
     exit 1
   fi
-  # ngspice reports model-selection and convergence problems on stdout while
-  # still exiting 0 - treat those as hard failures so a broken corner can never
-  # silently produce a plausible-looking table.
-  if grep -qE "$DC_FATAL_LOG_PATTERN" "$log"; then
-    echo "FATAL: ngspice reported an error on $deck (see $log)" >&2
-    grep -nE "$DC_FATAL_LOG_PATTERN" "$log" >&2
-    exit 1
-  fi
-  local ladder_offenders
-  if ! ladder_offenders="$(_dc_ladder_exhaustion_check "$deck" "$log")"; then
-    echo "FATAL: ngspice exhausted its DC continuation ladder on $deck and fell back to the pseudo-transient op; the reported operating point is an unsettled transient snapshot, not a converged DC solution (see $log)" >&2
-    printf '%s\n' "$ladder_offenders" >&2
-    exit 1
-  fi
+
   if [ -z "${DC_KEEP:-}" ]; then
     rm -f "$deck" "$log"
   fi

@@ -408,10 +408,11 @@ the same way as `ngspice binary sha256` and `Host`:
   transient that follows. This applies on every code path that drives
   ngspice in this repo: `run_point()` and `run_ngspice_deck()` (#310), and
   the standalone bash driver `sim/harness/lib/run_point.sh`'s
-  `harness_run_point()` plus `sim/devchar/lib/devchar.sh`'s `dc_run()`
-  (#317) — the latter two shell out to the same
-  `_ladder_exhaustion_lines()` / `_runs_transient_analysis()` rather than
-  keeping their own copy, so all four call sites cannot drift apart.
+  `harness_run_point()` (#317), which `sim/devchar/lib/devchar.sh`'s
+  `dc_run()` delegates to as well (#966) — so the shell side has one
+  implementation, and it shells out to the same
+  `_ladder_exhaustion_lines()` / `_runs_transient_analysis()` as the Python
+  side rather than keeping its own copy; no call site can drift apart.
 
 Implementation: `sim.harness.runner.classify_dc_path()` classifies one
 corner's combined ngspice stdout+stderr; `sim.harness.report.dc_path_census()`
@@ -422,9 +423,9 @@ testbenches with their own driver (`sim/loop-stability`,
 what `run_ngspice_deck()` already returns; none does yet. `dc_path` census
 reporting is `run_point()`/`run_ngspice_deck()`-specific (#301) and is not
 part of what the bash driver's ladder-exhaustion *gate* needed to port —
-`sim/harness/lib/run_point.sh` and `sim/devchar/lib/devchar.sh` fail a
-corner outright the same way, they just do not also classify/census the
-rung for corners that pass.
+`sim/harness/lib/run_point.sh` (which `sim/devchar/lib/devchar.sh`'s
+`dc_run()` also runs through) fails a corner outright the same way, it just
+does not also classify/census the rung for corners that pass.
 
 ## Records measured under open_pdks `c6d73a3` are superseded as PDK evidence (#428 / #430)
 
