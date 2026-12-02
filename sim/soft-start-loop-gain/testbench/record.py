@@ -111,9 +111,9 @@ def state_table(rows: list[Row]) -> list[str]:
     """Worst-case margin per (phase, ramp state, variant), over the whole grid."""
     out = ["| phase | V(SSR) | variant | worst PM (deg) | GM there (dB) | f0 there (Hz) | worst corner / config | VOUT there (V) | I_inj there (uA) |",
            "|---|---|---|---|---|---|---|---|---|"]
-    for key in sorted(group(rows, lambda r: (r.variant, r.phase, r.ssr_cmd)),
-                      key=_state_order):
-        bucket = group(rows, lambda r: (r.variant, r.phase, r.ssr_cmd))[key]
+    buckets = group(rows, lambda r: (r.variant, r.phase, r.ssr_cmd))
+    for key in sorted(buckets, key=_state_order):
+        bucket = buckets[key]
         measured = [r for r in bucket if r.pm_deg is not None]
         if not measured:
             out.append(
@@ -203,9 +203,10 @@ def _ab_gm_cell(pairs: list[tuple]) -> str:
 
 def handover_table(rows: list[Row], corner_id: str) -> list[str]:
     """The measured DC hand-over transfer at one corner: I_inj and VOUT vs SSR."""
+    ceff_min = min((r.ceff_f for r in rows), default=math.inf)
     sel = [r for r in rows
            if r.corner_id == corner_id and r.phase == "ramp"
-           and r.ceff_f == min(r2.ceff_f for r2 in rows)
+           and r.ceff_f == ceff_min
            and abs(r.esr_ohm - 0.1) < 1e-12]
     out = ["| V(SSR) | variant | landed VOUT (V) | landed FB (V) | I_inj into FB (uA) | 1.5*V(SSR) (V) |",
            "|---|---|---|---|---|---|"]
