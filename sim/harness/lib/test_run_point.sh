@@ -204,9 +204,10 @@ else
 fi
 
 # The soft-start driver calls harness_format_corner_id inside
-# `xargs ... bash -c`, so the function must survive the subshell boundary
-# via `export -f`.
-export -f harness_format_corner_id
+# `xargs ... bash -c`, so the function must survive the subshell boundary.
+# run_point.sh self-exports it (`export -f harness_format_corner_id`) when
+# sourced; deliberately do NOT re-export it here, or the test would mask
+# removal of that self-export.
 xargs_out="$(printf 'x\n' | xargs -P1 -I{} bash -c 'harness_format_corner_id tt 27.0 3.3' 2>/dev/null)"
 if [[ "$xargs_out" == "tt_27c_3.30v" ]]; then
   ok "harness_format_corner_id works across the xargs/bash -c boundary"
