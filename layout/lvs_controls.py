@@ -9,10 +9,9 @@ re-exports every public name here, and ``layout/tests/test_lvs_controls.py``
 still exercises the whole contract through ``drclvs.<name>``.
 
 Everything here is a pure transformation of netlist text: nothing runs a
-tool, reads a file or loads the PDK, and the only import from this repo is
-the shared base. ``CellSpec`` -- the driver's type -- is imported for
-annotations only, because the driver imports this module; at runtime the
-functions below need nothing from a spec but its ``key`` and ``controls``.
+tool, reads a file or loads the PDK. The only runtime import from this repo
+is the shared base. The controls import the registry's ``CellSpec`` only for
+type checking and use its ``key`` and ``controls`` fields.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from drclvs_common import StageError  # noqa: E402
 
 if TYPE_CHECKING:
-    from drclvs import CellSpec
+    from drclvs_cells import CellSpec
 
 __all__ = [
     "Control",
