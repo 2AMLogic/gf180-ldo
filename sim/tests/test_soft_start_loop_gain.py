@@ -1912,6 +1912,191 @@ class TestCommittedZeroVoltRampBucket(unittest.TestCase):
         self.assertEqual(got, self.EXPECTED_DGM)
 
 
+class CountingRows(list):
+    """A row list that counts how many times it is walked end to end.
+
+    Every ``for``, comprehension or generator over the list is one full pass
+    over the matrix; ``passes`` is that count, which is what #970 is about.
+    """
+
+    def __init__(self, items=()):
+        super().__init__(items)
+        self.passes = 0
+
+    def __iter__(self):
+        self.passes += 1
+        return super().__iter__()
+
+
+def _pre970_state_table(rows: list) -> list[str]:
+    """``record.state_table`` exactly as it stood before #970: the oracle.
+
+    The pre-change code, grouping the whole list once per key, kept so the
+    test below compares the single-grouping renderer against what the
+    committed records were rendered with rather than against a copy of
+    itself.
+    """
+    rec = sweep.record
+    keyfn = lambda r: (r.variant, r.phase, r.ssr_cmd)
+    out = ["| phase | V(SSR) | variant | worst PM (deg) | GM there (dB) | f0 there (Hz) | worst corner / config | VOUT there (V) | I_inj there (uA) |",
+           "|---|---|---|---|---|---|---|---|---|"]
+    for key in sorted(rec.group(rows, keyfn), key=rec._state_order):
+        bucket = rec.group(rows, keyfn)[key]
+        measured = [r for r in bucket if r.pm_deg is not None]
+        if not measured:
+            out.append(
+                f"| `{key[1]}` | {key[2]} | `{key[0]}` | *no 0 dB crossing at "
+                f"any of the {len(bucket)} points* | - | - | - | "
+                f"{bucket[0].vout_v:.4g} | {bucket[0].iinj_a * 1e6:+.3f} |")
+            continue
+        w = rec.worst_of(measured)
+        out.append(
+            f"| `{key[1]}` | {key[2]} | `{key[0]}` | **{rec.pm_str(w)}** | "
+            f"{rec.gm_str(w)} | {rec._hz(w.f0_hz)} | `{w.corner_id}` / {w.cfg_id} | "
+            f"{w.vout_v:.4g} | {w.iinj_a * 1e6:+.3f} |")
+    return out
+
+
+def _pre970_handover_table(rows: list, corner_id: str) -> list[str]:
+    """``record.handover_table`` exactly as it stood before #970: the oracle.
+
+    The minimum effective capacitance is re-evaluated inside the row filter,
+    over the WHOLE input, for every row that reaches that clause.
+    """
+    sel = [r for r in rows
+           if r.corner_id == corner_id and r.phase == "ramp"
+           and r.ceff_f == min(r2.ceff_f for r2 in rows)
+           and abs(r.esr_ohm - 0.1) < 1e-12]
+    out = ["| V(SSR) | variant | landed VOUT (V) | landed FB (V) | I_inj into FB (uA) | 1.5*V(SSR) (V) |",
+           "|---|---|---|---|---|---|"]
+    for key in sorted({(r.ssr_cmd, r.variant) for r in sel},
+                      key=lambda k: (float(k[0]), k[1])):
+        for r in sel:
+            if (r.ssr_cmd, r.variant) == key:
+                out.append(
+                    f"| {r.ssr_cmd} | `{r.variant}` | {r.vout_v:.5f} | "
+                    f"{r.fb_v:.5f} | {r.iinj_a * 1e6:+.4f} | "
+                    f"{1.5 * r.ssr_v:.5f} |")
+                break
+    return out
+
+
+class TestRecordTablesScanTheMatrixOnce(unittest.TestCase):
+    """`state_table` and `handover_table` walk the matrix once each (#970).
+
+    Both renderers build their table from the whole matrix, and both used to
+    rescan it per output row: `state_table` grouped the full list once for
+    the keys and then once more for every key -- 21 passes over the committed
+    record's 11,450 rows for 20 data rows -- and `handover_table` re-evaluated
+    the grid's smallest effective capacitance, over the whole input, for
+    every ramp row at the requested corner: 121 passes for 12 data rows.
+    Neither value depends on the key or the row it is looked up for, so one
+    grouping and one minimum are enough.
+
+    The pass counts are pinned here, and so is the contract the change had to
+    keep: byte-identical lines against the pre-#970 renderers on the
+    committed matrix, on empty input and on an absent corner; the hand-over
+    minimum taken over the WHOLE input, so a corner that lacks the grid's
+    smallest capacitance renders no rows even when it has larger ones; and
+    the header alone, never an exception, on an empty matrix. The committed
+    matrix exercises both branches of `state_table` -- its first data row is
+    a bucket with no 0 dB crossing, its second a measured one.
+    """
+
+    RECORD = "20260910-015601-2387ece"
+    HANDOVER_CORNER = "tt_27c_3.30v"
+    FIRST_HANDOVER_ROW = "| 0 | `binj` | 0.00018 | 1.20012 | +6.0000 | 0.00000 |"
+
+    @classmethod
+    def setUpClass(cls):
+        matrix = record_compare.load(
+            cls.RECORD, TestCommittedZeroVoltRampBucket.KEY_FIELDS,
+            _TB.parent / "records")
+        cls.matrix = [
+            row_from_csv(d, num=record_compare.parse_num, allow_missing_gm=True)
+            for d in matrix.values()
+        ]
+
+    def test_the_replay_is_the_whole_committed_matrix(self):
+        """The sizes the pass counts below are read against.
+
+        20 state keys mean the pre-#970 renderer grouped 1 + 20 times, and
+        120 ramp rows at the hand-over corner mean it took the minimum
+        1 + 120 times.
+        """
+        self.assertEqual(len(self.matrix), 11450)
+        self.assertEqual(
+            len({(r.variant, r.phase, r.ssr_cmd) for r in self.matrix}), 20)
+        self.assertEqual(
+            sum(r.corner_id == self.HANDOVER_CORNER and r.phase == "ramp"
+                for r in self.matrix), 120)
+
+    def test_state_table_groups_the_matrix_once(self):
+        counted = CountingRows(self.matrix)
+        lines = sweep.record.state_table(counted)
+        self.assertEqual(len(lines) - 2, 20)
+        self.assertEqual(counted.passes, 1)
+        legacy = CountingRows(self.matrix)
+        _pre970_state_table(legacy)
+        self.assertEqual(legacy.passes, 21)
+
+    def test_handover_table_reads_the_matrix_at_most_twice(self):
+        counted = CountingRows(self.matrix)
+        lines = sweep.record.handover_table(counted, self.HANDOVER_CORNER)
+        self.assertEqual(len(lines) - 2, 12)
+        self.assertLessEqual(counted.passes, 2)
+        legacy = CountingRows(self.matrix)
+        _pre970_handover_table(legacy, self.HANDOVER_CORNER)
+        self.assertEqual(legacy.passes, 121)
+
+    def test_lines_match_the_pre970_renderers_byte_for_byte(self):
+        for label, rows, corner in (
+            ("committed", self.matrix, self.HANDOVER_CORNER),
+            ("empty", [], self.HANDOVER_CORNER),
+            ("absent corner", self.matrix, "no_such_corner_27c_3.30v"),
+        ):
+            with self.subTest(label):
+                self.assertEqual(sweep.record.state_table(rows),
+                                 _pre970_state_table(rows))
+                self.assertEqual(
+                    sweep.record.handover_table(rows, corner),
+                    _pre970_handover_table(rows, corner))
+
+    def test_the_committed_tables_keep_their_ordering_and_first_row(self):
+        state = sweep.record.state_table(self.matrix)
+        self.assertEqual(
+            state[2],
+            "| `ramp` | 0 | `binj` | *no 0 dB crossing at any of the 630 "
+            "points* | - | - | - | 0.0001902 | +6.000 |")
+        self.assertTrue(state[3].startswith("| `ramp` | 0 | `device` | **"))
+        handover = sweep.record.handover_table(self.matrix,
+                                               self.HANDOVER_CORNER)
+        self.assertEqual(handover[2], self.FIRST_HANDOVER_ROW)
+
+    def test_handover_minimum_is_over_the_whole_input_not_the_corner(self):
+        rows = [row(corner_id="tt_27c_3.30v", ssr_cmd=str(v), ssr_v=v,
+                    vout_v=1.5 * v, ceff_f=c)
+                for v in (0.05, 1.15) for c in (1e-6, 4.7e-6)]
+        rows += [row(corner_id="ff_27c_3.30v", ssr_cmd=str(v), ssr_v=v,
+                     vout_v=1.5 * v, ceff_f=0.47e-6)
+                 for v in (0.05, 1.15)]
+        # The grid's smallest capacitance is at `ff` only, so `tt` -- which
+        # has ramp rows at two larger ones -- renders no rows at all.
+        tt = sweep.record.handover_table(rows, "tt_27c_3.30v")
+        self.assertEqual(tt, sweep.record.handover_table([], "tt_27c_3.30v"))
+        self.assertEqual(tt, _pre970_handover_table(rows, "tt_27c_3.30v"))
+        ff = sweep.record.handover_table(rows, "ff_27c_3.30v")
+        self.assertEqual(len(ff) - 2, 2)
+        self.assertEqual(ff, _pre970_handover_table(rows, "ff_27c_3.30v"))
+
+    def test_an_empty_matrix_renders_the_header_alone(self):
+        self.assertEqual(sweep.record.state_table([]),
+                         sweep.record.state_table(self.matrix)[:2])
+        self.assertEqual(sweep.record.handover_table([], self.HANDOVER_CORNER),
+                         sweep.record.handover_table(
+                             self.matrix, self.HANDOVER_CORNER)[:2])
+
+
 class TestRenderRecordSmoke(unittest.TestCase):
     """`render_record` renders a whole record from fabricated inputs (#658).
 
