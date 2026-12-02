@@ -1,12 +1,13 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-01T04:11:24Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T11:52:33Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#919**: chore(loom): resync installed Loom to v0.20.59 *(held: champion merge-risk hold)*
+- **#953**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#954**: Bump Repo Skills 0.26.1 -> 0.27.3 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -25,7 +26,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#79**: Track the gap to T1 sim-validated / bronze (klayout-tools design-evidence tiers)
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -40,6 +41,7 @@ Issues currently being built (`loom:building`).
 - **#302**: soft-start: make the FB-injection element's settled residual supply-independent, so the ratified 50 dB PSRR row closes (DR-0031 / T8)
 - **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin)
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR
+- **#964**: Share one frequency-axis check across soft-start attribution calculations
 
 ## PRs Awaiting Review
 
@@ -51,7 +53,8 @@ PRs waiting on Judge (`loom:review-requested`).
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#919**: chore(loom): resync installed Loom to v0.20.59 *(held: champion merge-risk hold)*
+- **#953**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#954**: Bump Repo Skills 0.26.1 -> 0.27.3 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -70,7 +73,6 @@ Issues carrying `loom:curated`.
 - **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin) *(curated)*
 - **#484**: mc-output-accuracy: divider-identity residual is ~2 uV (bound 1 uV) at all 45 points, and ff/sf 125C 3.63V leave the mean and sigma bounds, on the DR-0037 DUT *(curated)* *(held)*
 - **#501**: Recompensate the 50 mA loop for ceramic (low-ESR) output caps so the full Load-transient row can be restored (follow-up to #483) *(curated)* *(held)*
-- **#743**: Merge queue: add the merge_group trigger and adapt the PR-metadata gates *(curated)* *(held)*
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR *(curated)*
 - **#786**: T1 item 7 groundwork: `klt pex` schematic-vs-extracted delta on `pass_array` (dropout and on-resistance), ahead of the full post-layout re-run *(curated)* *(held)*
 - **#793**: Place the Doctor run for PR #791 on a batch-enabled worker *(curated)* *(held)*
@@ -88,15 +90,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 2 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 3 |
-| Held, no other bucket | 11 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 4 |
+| Held, no other bucket | 12 |
 | PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 17 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 16 |
 | Architect / Hermit proposals | 2 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
