@@ -34,9 +34,9 @@ committed) rather than hardcoded constants. `--cell testcell` (the default)
 and `--cell passives` are *flow vehicles* rather than design blocks;
 `--cell pass_array` is the first real one — the LDO's 40-unit-cell pass device
 and its `Msense` replica (issue #285, under epic #173) — and `--cell divider`
-is the feedback divider, the first all-passive one. A block's layout registers
-its own `CellSpec` in `drclvs.py`'s `CELLS` dict and drives it with
-`--cell <key>` — see the `CellSpec` dataclass in that file for the exact contract.
+is the feedback divider, the first all-passive one. To register a block, add
+its `CellSpec` to the `CELLS` dict in [drclvs_cells.py](drclvs_cells.py).
+Run it with `python3 layout/drclvs.py --cell <key>`.
 
 The stage **count** is a property of the cell, and the driver derives it rather
 than hard-coding it: five stages are common to every cell (build the layout,
@@ -75,12 +75,13 @@ it.
 ```
 layout/
   drclvs.py                          the one command (see "The stages")
+  drclvs_cells.py                    CellSpec and the registry for --cell
   lvs_controls.py                    its LVS negative controls (topology and parameter): netlist
                                      mutations that MUST mismatch
   erc_stage.py                       its klt erc supply stage (issue #785) and the
                                      run record's ERC rows/section
   drclvs_common.py                   StageError, repo_arg and the repo/layout roots
-                                     shared by the three files above
+                                     shared by the driver and its siblings
   lvs_form.py                        renders passives as primitive R/C elements
   floorplan.md                       the floorplan and matching plan (issue #15)
   area_estimate.py                   core-area estimate from design/netlist/
