@@ -9,6 +9,10 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-03
+
+- **PR #954**: Bump Repo Skills 0.26.1 -> 0.27.3
+
 ### 2026-12-02
 
 - **Issue #974** (closed): Use accepted loop-stability rows for the soft-start anchor cross-check
