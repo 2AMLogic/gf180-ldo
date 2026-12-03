@@ -3,10 +3,12 @@
 
     python3 -m unittest discover -s sim/tests -v
 
-These cover the parts of ``sim/loop-stability/testbench/sweep.py`` that decide
+These cover the parts of ``sim/loop-stability/testbench/sweep.py`` -- and,
+since #999, of the ``record.py`` renderer sibling it loads -- that decide
 whether a number becomes a PASS or a FAIL in an evidence record -- the margin
-semantics, the DR-0001 matrix definition, and the deck template's
-substitution -- because a bug there would silently mis-state a spec claim.
+semantics, the DR-0001 matrix definition, the record it publishes and the
+deck template's substitution -- because a bug there would silently mis-state
+a spec claim.
 The simulation itself is validated separately and against a closed-form
 answer by ``sim/loop-stability/testbench/selftest.py``.
 """
@@ -274,6 +276,46 @@ class TestRatifiedMatrix(unittest.TestCase):
         # would silently make a claim the spec does not authorise.
         self.assertTrue(all(c > 0 for c in sweep.CEFFS_F))
         self.assertGreaterEqual(min(sweep.CEFFS_F), 0.33e-6)
+
+
+class TestRecordRendererSplit(unittest.TestCase):
+    """The Markdown renderers live in a sibling the driver loads by path (#999).
+
+    `render_record` / `render_analysis` / `axis_table` moved to
+    `testbench/record.py`, so a change to the published margin tables and a
+    change to the sweep are read in different files. Two things make that a
+    move rather than a fork, and both are asserted as identity, not equality:
+    the driver reaches the renderer as ONE module object under its own
+    `sys.modules` name (a bare `import record` would collide with
+    `sim/soft-start-loop-gain/testbench/record.py`, issue #700), and the
+    ratified matrix is defined once, where the renderer reads it, and
+    re-exported to the driver -- a second definition would let the grid the
+    sweep runs and the grid the record describes drift apart silently.
+    """
+
+    RENDERERS = ("render_record", "render_analysis", "axis_table")
+    MATRIX = ("DR0001", "ILOADS_A", "CEFFS_F", "ESRS_OHM")
+
+    def test_the_renderer_is_one_module_loaded_under_its_own_name(self):
+        record = sweep.record
+        self.assertEqual(record.__name__, "loop_stability_record")
+        self.assertIs(sys.modules["loop_stability_record"], record)
+        self.assertEqual(Path(record.__file__).resolve(),
+                         _SWEEP_PATH.with_name("record.py"))
+        for name in self.RENDERERS:
+            self.assertIs(getattr(sweep, name), getattr(record, name), name)
+
+    def test_the_driver_no_longer_defines_the_renderers_itself(self):
+        src = _SWEEP_PATH.read_text()
+        for name in self.RENDERERS:
+            self.assertNotIn(f"def {name}(", src,
+                             f"{name} is defined in sweep.py again; it lives in "
+                             "record.py since #999 -- re-export, do not restate")
+
+    def test_the_ratified_matrix_is_defined_once_for_both_sides(self):
+        for name in self.MATRIX:
+            with self.subTest(name=name):
+                self.assertIs(getattr(sweep, name), getattr(sweep.record, name))
 
 
 class TestDeckTemplate(unittest.TestCase):
@@ -883,8 +925,11 @@ class TestRenderRecordSmoke(unittest.TestCase):
     `ngspice_binary_sha256` hashes that binary. This module's contract is
     no-ngspice (see the stubbing note on `TestRunGridKltWiring` for the same
     reasoning about `klt`); a smoke render must not depend on what is (or is
-    not) installed. `socket.gethostname()` is left live -- it is a plain
-    stdlib call with no external dependency.
+    not) installed. Since the #999 split the renderers resolve those two
+    probes in `record.py`'s globals, so the stubs patch `sweep.record` --
+    patching `sweep` itself would no longer reach the code under test.
+    `socket.gethostname()` is left live -- it is a plain stdlib call with no
+    external dependency.
     """
 
     RECORD_ID = "unittest-000000-smoke"
@@ -905,11 +950,11 @@ class TestRenderRecordSmoke(unittest.TestCase):
                 "discovered_via": "",
             })
         with \
-                unittest.mock.patch.object(sweep, "ngspice_version",
+                unittest.mock.patch.object(sweep.record, "ngspice_version",
                                            lambda: "ngspice-46 (stubbed)"), \
-                unittest.mock.patch.object(sweep, "ngspice_binary_sha256",
+                unittest.mock.patch.object(sweep.record, "ngspice_binary_sha256",
                                            lambda: "0" * 64):
-            return sweep.render_record(
+            return sweep.record.render_record(
                 record_id=self.RECORD_ID, rows=rows,
                 worst=sweep.worst_of(rows), failing=[r for r in rows if not r.passes],
                 multi_cross=[], resurging=[], grid=sorted({r.corner_id for r in rows}),
@@ -949,7 +994,7 @@ class TestRenderRecordSmoke(unittest.TestCase):
         self.assertIn("| 2mA | 60.00 |", analysis)
 
     def test_light_load_gain_margin_failure_at_a_different_corner_from_worst_pm(self):
-        analysis = sweep.render_analysis([
+        analysis = sweep.record.render_analysis([
             row(),  # Lower PM (60 deg), passing GM.
             row(corner="ss", corner_id="ss_27c_3.30v", phase_at_f0_deg=-100.0,
                 f180_hz=2e6, gain_at_f180_db=-8.0),

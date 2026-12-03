@@ -521,8 +521,9 @@ class TestEnvelopeVerdict(unittest.TestCase):
         # SUPPLY_TOL) live in harness/loop_margin.py since issue #630 -- the
         # one definition both loop-gain benches read -- so that is where the
         # single-source check reads them from; the swept (load, ESR) axes stay
-        # this bench's own, in its driver.
-        src = (SIM_DIR / "loop-stability" / "testbench" / "sweep.py").read_text()
+        # this bench's own -- in its record.py since #999, which sweep.py
+        # re-exports, so the literal tuple is read from there.
+        src = (SIM_DIR / "loop-stability" / "testbench" / "record.py").read_text()
         shared = (SIM_DIR / "harness" / "loop_margin.py").read_text()
 
         def tup(name, text=src):

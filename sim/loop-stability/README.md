@@ -18,6 +18,7 @@ sim/loop-stability/
   testbench/
     tb_loop_stability.spice.in   the Tian dual-injection deck (a template)
     sweep.py                     PVT + load/cap/ESR driver; writes the record
+    record.py                    the record's Markdown renderers; the DR-0001 matrix
     tb_tian_selftest.spice       three loops with analytically known gains
     selftest.py                  asserts the extraction against those loops
     compare_records.py           point-by-point diff of two matrix records
