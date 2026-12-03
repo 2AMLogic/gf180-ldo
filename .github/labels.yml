@@ -290,9 +290,12 @@
 # above; these survive Loom install/upgrade untouched).
 # ============================================================================
 
-# CI opt-in: apply to a PR to run the PDK-backed pvt-smoke job in
-# .github/workflows/ci.yml on that PR (in addition to its normal schedule/
-# workflow_dispatch triggers). Not part of the loom: workflow.
+# CI opt-in: apply to a PR to run the PDK-backed pvt-smoke job on that PR.
+# The job lives in .github/workflows/pvt-smoke.yml, which adding this label
+# also triggers directly (pull_request: types: [labeled]); the same workflow
+# is called from .github/workflows/ci.yml for the nightly schedule, manual
+# dispatch and PR code updates on a PR that already carries the label. Not
+# part of the loom: workflow.
 - name: ci:pdk-smoke
-  description: "Opt this PR into the PDK-backed ngspice smoke job (see .github/workflows/ci.yml)"
+  description: "Opt this PR into the PDK-backed ngspice smoke job (see .github/workflows/pvt-smoke.yml)"
   color: "1D76DB"  # blue - CI/tooling signal, distinct from loom: blue-500
