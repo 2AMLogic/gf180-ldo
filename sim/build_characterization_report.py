@@ -331,7 +331,8 @@ def _coord_key(row: dict[str, str]) -> tuple:
 # Axes of the DR-0018 envelope, mirroring ``sim/loop-stability/testbench/
 # sweep.py`` (PROCESS_CORNERS, TEMPS_C, NOMINAL_SUPPLY_V +/- SUPPLY_TOL,
 # ILOADS_A minus the DR-0007 no-load point, ESRS_OHM >= 0.2) and DR-0018's
-# 630-point accounting. A unit test cross-checks them against sweep.py.
+# 630-point accounting. A unit test cross-checks them against that bench's
+# own definitions (its ``record.py`` since #999, re-exported by sweep.py).
 DR0018_PROCESSES = ("tt", "ff", "ss", "fs", "sf", "res_ff", "res_ss")
 DR0018_TEMPS_C = (-40.0, 27.0, 125.0)
 DR0018_SUPPLIES_V = (2.97, 3.3, 3.63)
