@@ -11,6 +11,12 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-03
 
+- **Issue #999** (closed): Move loop-stability Markdown rendering out of the sweep driver
+- **PR #1000**: refactor(sim): move loop-stability record rendering into a record.py sibling
+- **Issue #998** (closed): Resync stale loom:reviewing / loom:evaluating label descriptions with .github/labels.yml
+- **Issue #997** (closed): Sync the live ci:pdk-smoke label description after PR #996
+- **Issue #995** (closed): CI re-runs on every label change, so each Judge claim restarts CI and the PR is never judged
+- **PR #996**: ci: stop re-running the required checks on PR label events
 - **PR #954**: Bump Repo Skills 0.26.1 -> 0.27.3
 
 ### 2026-12-02
@@ -606,9 +612,4 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 - **PR #343**: fix(sim/loop-stability): drop dead Xsoftstart.CLG nodeset from dc_seed_lines
 - **Issue #307** (closed): sim(loop-stability): dc_seed_lines() seeds Xsoftstart.CLG, a node ldo_softstart no longer has (it is HG now)
-
-### 2026-10-03
-
-- **PR #342**: layout: make testcell gen_gds.py assertions audible via _fail()
-- **Issue #296** (closed): layout: testcell's gen_gds.py assertions are silent — klayout -b -r swallows SystemExit
 
