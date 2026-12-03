@@ -1,13 +1,12 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T20:24:06Z (snapshot; compare against live labels)_
+_Generated: 2026-12-03T18:54:22Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#953**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
-- **#954**: Bump Repo Skills 0.26.1 -> 0.27.3 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -32,28 +31,30 @@ _None._
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-- **#312**: error_amp mixes ppolyf_u_1k and ppolyf_u_3k, which gf180mcu cannot build on one die — DR-0033 needs amending (blocks #284) — open PR #347 (held)
+_None._
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
 - **#302**: soft-start: make the FB-injection element's settled residual supply-independent, so the ratified 50 dB PSRR row closes (DR-0031 / T8)
+- **#312**: error_amp mixes ppolyf_u_1k and ppolyf_u_3k, which gf180mcu cannot build on one die — DR-0033 needs amending (blocks #284)
 - **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin)
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR
+- **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#795**: docs: submit the VREF servo evidence for ratification review *(held)*
+- **#993**: chore(loom): resync installed Loom to v0.20.82
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#953**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
-- **#954**: Bump Repo Skills 0.26.1 -> 0.27.3 *(held: champion merge-risk hold)*
+_None._
 
 ## Proposed
 
@@ -75,11 +76,14 @@ Issues carrying `loom:curated`.
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR *(curated)*
 - **#786**: T1 item 7 groundwork: `klt pex` schematic-vs-extracted delta on `pass_array` (dropout and on-resistance), ahead of the full post-layout re-run *(curated)* *(held)*
 - **#793**: Place the Doctor run for PR #791 on a batch-enabled worker *(curated)* *(held)*
+- **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#170**: [Epic #542] 3A — gf180-ldo maturation + Challenge #5 brief *(architect)* *(held)*
-- **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence *(hermit)* *(held)*
+- **#983**: Remove the ignored --dut option from the batch record writer *(hermit)* *(held)*
+- **#984**: Remove the unused raw pdk-deck LVS route and pmap shim from layout/drclvs.py *(hermit)* *(held)*
+- **#992**: Use the archived loop-gain tables as the regression oracle and delete both legacy renderers *(hermit)* *(held)*
 
 ## Epics
 
@@ -89,15 +93,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 2 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
+| In Progress (`loom:building`) | 5 |
 | Held, no other bucket | 11 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 2 |
-| Curated | 16 |
-| Architect / Hermit proposals | 2 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 17 |
+| Architect / Hermit proposals | 4 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
