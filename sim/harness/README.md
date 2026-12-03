@@ -559,7 +559,7 @@ points (including every `corners: ["full"]` manifest, and every mandated
 81-point matrix) waives nothing and is graded exactly as the table above says.
 
 This is what makes single-point invocations usable — `sim/selftest.sh --quick`,
-the one-point `startup` smoke in `.github/workflows/ci.yml`, and ad-hoc
+the one-point `startup` smoke in `.github/workflows/pvt-smoke.yml`, and ad-hoc
 debugging runs like DR-0019's `--corners ff --temps 125 --supply 3.63
 --supply-tol 0`. Their verdict covers the per-point bounds only; read it as
 "every bound held", never as "PVT plumbing is proven to move".

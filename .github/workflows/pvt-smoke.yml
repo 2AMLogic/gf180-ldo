@@ -1,0 +1,130 @@
+name: PVT smoke (optional)
+
+# The PDK-backed half of the self-checks. Everything here needs ngspice and
+# the gf180mcu PDK, so it is kept out of the required `CI` workflow's job set
+# (.github/workflows/ci.yml) and runs only when something asks for it:
+#
+#   - `workflow_call`: ci.yml's `pvt-smoke` job calls this on its nightly
+#     schedule, on manual dispatch, and on a PR code update whose PR already
+#     carries the `ci:pdk-smoke` label.
+#   - `pull_request: types: [labeled]`: adding `ci:pdk-smoke` to a PR runs the
+#     smoke right away on the PR revision under test, without re-running the
+#     required checks on the same head.
+#
+# Why the label trigger lives here and not in ci.yml (issue #995): a
+# `labeled` trigger on the required workflow re-ran every required check on an
+# unchanged head for EACH label change -- including the fleet's own
+# `loom:reviewing` / `loom:treating` claim labels -- and ci.yml's concurrency
+# group then cancelled the run in progress, so a PR could never be judged.
+# GitHub filters pull_request events by activity type before creating a run
+# but evaluates a job's `if` only once the run exists, so the job-level
+# condition below is what keeps an unrelated label from starting a runner. An
+# unrelated label still leaves one skipped run of this workflow behind; that
+# is the accepted cost of keeping `labeled` at all.
+#
+# No concurrency group on purpose: a label-event run must never be able to
+# cancel a genuine run. Stale PR runs are still superseded on the caller path,
+# because cancelling ci.yml's run cancels the job that calls this workflow.
+#
+# The steps are the former `pvt-smoke` job of ci.yml, unchanged: the
+# PDK-backed `sim/selftest.sh` (the same self-test the required job runs
+# without a PDK) and one nominal pass-device point of `sim/startup`.
+
+on:
+  workflow_call:
+  pull_request:
+    types: [labeled]
+
+# Least privilege: the job only reads the repo. A pull_request event already
+# runs with a read-only token; this states it for the caller path too.
+permissions:
+  contents: read
+
+jobs:
+  pvt-smoke:
+    name: PVT smoke run against gf180mcu (ngspice + PDK)
+    # Every invocation runs the smoke except a label event for any label other
+    # than `ci:pdk-smoke`. The workflow_call path is gated by the caller's job
+    # `if` (nightly / manual / already opted-in PR), never here. The condition
+    # is written in terms of the event's `action` rather than
+    # `github.event_name` so it does not depend on how a called workflow sees
+    # the caller's event name.
+    if: >-
+      github.event.action != 'labeled' ||
+      github.event.label.name == 'ci:pdk-smoke'
+    runs-on: ubuntu-latest
+    # Sized at roughly 10x the observed durations (about 6 min for the
+    # self-test, then ~16 min of CPU for the one pass-device startup point --
+    # issue #409). It lives here because a `uses:` job in the caller cannot
+    # carry timeout-minutes.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ngspice
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ngspice
+
+      - name: Fetch the pinned gf180mcu PDK via ciel
+        run: |
+          # ciel version and open_pdks revision come from sim/harness/pdk.py
+          # (PINNED_CIEL_VERSION / PINNED_OPEN_PDKS_REVISION) -- the single
+          # pin, not duplicated here.
+          CIEL_VERSION="$(python3 -c 'import sys; sys.path.insert(0, "sim"); from harness.pdk import PINNED_CIEL_VERSION as v; print(v)')"
+          PDK_REV="$(python3 -c 'import sys; sys.path.insert(0, "sim"); from harness.pdk import PINNED_OPEN_PDKS_REVISION as v; print(v)')"
+          python3 -m pip install "ciel==${CIEL_VERSION}"
+          ciel enable --pdk-family gf180mcu -l gf180mcu_fd_pr "${PDK_REV}"
+
+      - name: Run sim/selftest.sh against the real PDK
+        run: |
+          export PDK_ROOT="$HOME/.ciel"
+          export PDK="gf180mcuD"
+          bash sim/selftest.sh --require-pdk
+
+      - name: Smoke a pass-device-bearing corner (model-bin selection, DR-0025/DR-0027)
+        run: |
+          export PDK_ROOT="$HOME/.ciel"
+          export PDK="gf180mcuD"
+          # sim/smoke-bias (above) has no dut_netlist, so it never instantiates
+          # the pass device and never exercises the '.options wnflag=1' pin
+          # DR-0025 (issue #214) added to compose_deck(). This runner's apt
+          # `ngspice` is ngspice-42 (Ubuntu 24.04/noble's package as of this
+          # writing) -- a different build than the ngspice-46 DR-0025's own
+          # evidence was gathered on -- so this step is also the standing
+          # portability check DR-0027 (issue #254) confirmed: one nominal
+          # point of 'startup' (which does instantiate the pass device via
+          # its 'dut_netlist') on a build DR-0025 did not itself cover. A
+          # build that stopped honouring the deck-level pin would fail loud
+          # here (parse error: "could not find a valid modelname"), never
+          # silently.
+          # --supply-tol 0 collapses the PVT sweep to a single nominal point
+          # (mirrors sim/selftest.sh's own --quick); --no-write means this
+          # never mints or touches evidence under sim/startup/records/.
+          #
+          # --timeout 2400 (issue #409): the single nominal point is ~900 s
+          # of CPU, not seconds. Measured (ngspice-46, tt/27C/3.30V,
+          # 2026-10-12): the near-short branch alone enters a ~1 MHz
+          # current-limit limit cycle (~50 accepted steps/us, ~31% rejected)
+          # costing ~25 s per 0.5 ms of the 6 ms window, while the full-load
+          # and min-load branches cost <1 s each; ngspice has one global
+          # timestep, so the combined deck pays for it (~95 s per 0.5 ms),
+          # completing in 929.6 s wall / 900.8 s user with PASS. The old
+          # 300 s default therefore could never finish. A timeout is still
+          # ERROR / exit 2; this only sizes the budget (~2.6x measured, for
+          # a slower runner/ngspice-42) -- thresholds and stimulus are
+          # untouched. See sim/harness/README.md.
+          python3 sim/run_corners.py startup --corners tt --temps 27 --supply-tol 0 --no-write --timeout 2400
+
+      - name: Upload pass-device startup smoke logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-smoke-logs
+          path: sim/.work/startup/
+          if-no-files-found: warn
+          retention-days: 14
