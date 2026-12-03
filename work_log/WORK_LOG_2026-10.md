@@ -2,6 +2,11 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-03
+
+- **PR #342**: layout: make testcell gen_gds.py assertions audible via _fail()
+- **Issue #296** (closed): layout: testcell's gen_gds.py assertions are silent — klayout -b -r swallows SystemExit
+
 ### 2026-10-02
 
 - **PR #341**: spec: ratify DR-0026 per operator review, correct header (#261)
