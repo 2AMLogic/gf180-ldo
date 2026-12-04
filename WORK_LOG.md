@@ -9,6 +9,10 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-04
+
+- **PR #1002**: chore(loom): resync installed Loom to v0.20.84
+
 ### 2026-12-03
 
 - **Issue #999** (closed): Move loop-stability Markdown rendering out of the sweep driver
