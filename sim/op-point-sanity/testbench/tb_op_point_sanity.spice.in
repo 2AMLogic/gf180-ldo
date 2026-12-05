@@ -14,20 +14,11 @@
 * here at the testbench level rather than inside the core schematic, so
 * the core needs no rewiring either way.
 *
-* Template: run.sh substitutes the @TOKENS@ below (PDK paths, corner
+* Template: run.sh substitutes the placeholders below (PDK paths, corner
 * sections, temperature, supply, enable state) and runs the result with
 * `ngspice -b`.
 
-.include "@DESIGN_INCLUDE@"
-.lib "@MODEL_LIB@" @MOS_CORNER@
-.lib "@MODEL_LIB@" @RES_CORNER@
-.lib "@MODEL_LIB@" @BJT_CORNER@
-.lib "@MODEL_LIB@" @DIODE_CORNER@
-.lib "@MODEL_LIB@" @MOSCAP_CORNER@
-.lib "@MODEL_LIB@" @MIMCAP_CORNER@
-
-.temp @TEMP_C@
-.options wnflag=1
+@MODEL_PREAMBLE@
 
 .include "@LDO_NETLIST@"
 

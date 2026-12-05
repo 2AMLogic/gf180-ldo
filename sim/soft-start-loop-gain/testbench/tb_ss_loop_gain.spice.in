@@ -86,43 +86,7 @@
 * the SSR pin and its list of values, and the load/output-network lists)
 * before the deck is handed to `ngspice -b`.
 
-.include "@DESIGN_INCLUDE@"
-.lib "@MODEL_LIB@" @MOS_CORNER@
-.lib "@MODEL_LIB@" @RES_CORNER@
-.lib "@MODEL_LIB@" @BJT_CORNER@
-.lib "@MODEL_LIB@" @DIODE_CORNER@
-.lib "@MODEL_LIB@" @MOSCAP_CORNER@
-.lib "@MODEL_LIB@" @MIMCAP_CORNER@
-
-.temp @TEMP_C@
-
-* --- model binning is per-FINGER, and that has to be said out loud ---------
-* gf180mcu's device models are binned, and the widest bin any of them has is
-* W <= 100.01 um (sm141064.ngspice's `wmax`). design/ldo_core.sch's pass
-* device is `W=2800u nf=40` -- 2.8 mm of width in 40 fingers of 70 um --
-* so the bin it belongs in exists only if the binning divides W by nf.
-*
-* Whether ngspice does that is NOT a property of the netlist or the PDK: it
-* is ngspice's `wnflag` (src/spicelib/parser/inpgmod.c), which defaults to 1
-* only in HSPICE/Spectre compatibility mode and to 0 otherwise. On a host
-* whose ngspice starts with "No compatibility mode selected!" and no
-* `wnflag` in `spinit`/`.spiceinit`, EVERY deck in this repo that
-* instantiates the pass device dies at parse time with
-*
-*     could not find a valid modelname
-*
-* -- which is one of sim/harness/runner.py's FATAL_LOG_PATTERNS, so it is
-* correctly reported as a failure rather than silently mis-simulated. Setting
-* it here makes this deck give the same answer on both kinds of host instead
-* of depending on the host's ngspice startup files, which no record captures.
-* Verified on the host that produced this experiment's first record: with
-* this line, `sim/loop-stability/`'s own deck reproduces its committed record
-* `20260906-071437-fff0bf0` at tt/27C/3.30V/50mA/1uF/1mohm to within
-* 0.22 deg PM and 0.15 dB GM (the cross-invocation budget #182/#185
-* established is ~2 deg / ~1 dB), i.e. this setting is what that record was
-* taken under. See sim/soft-start-loop-gain/README.md's "Model binning"
-* section and the follow-up issue filed for the other benches.
-.options wnflag=1
+@MODEL_PREAMBLE@
 
 * The SSR-instrumented copy of design/netlist/ldo_core.spice for this DUT
 * variant -- see sweep.py's instrument_core() and the header above.
