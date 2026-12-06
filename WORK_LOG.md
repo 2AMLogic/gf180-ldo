@@ -9,6 +9,12 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-05
+
+- **PR #1011**: chore(loom): resync installed Loom to v0.20.92
+- **PR #1010**: Bump Repo Skills 0.27.4 -> 0.27.8
+- **PR #1007**: chore(loom): resync installed Loom to v0.20.87
+
 ### 2026-12-04
 
 - **PR #1008**: Bump Repo Skills 0.27.3 -> 0.27.4
@@ -612,9 +618,4 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 - **PR #354**: sim(soft-start): explain 2x lower startup peak Icap with DR-0037 servo (#351)
 - **PR #350**: design: VREF-forcing V-to-I servo replaces Fbias/Fss_ramp (#320) [partial: single-point verification]
-
-### 2026-10-06
-
-- **PR #343**: fix(sim/loop-stability): drop dead Xsoftstart.CLG nodeset from dc_seed_lines
-- **Issue #307** (closed): sim(loop-stability): dc_seed_lines() seeds Xsoftstart.CLG, a node ldo_softstart no longer has (it is HG now)
 
