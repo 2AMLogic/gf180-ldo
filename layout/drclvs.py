@@ -82,7 +82,6 @@ from lvs_controls import (  # noqa: E402
 from lvs_form import (  # noqa: E402
     LvsFormError,
     MIMCAP_CURATED_OPTION,
-    MIMCAP_SWITCH,
     rewrite_passives,
     unrendered_device_lines,
 )
@@ -93,7 +92,6 @@ from drclvs_cells import (  # noqa: E402
     CellSpec as CellSpec,
     DIVIDER_DIR as DIVIDER_DIR,
     DIVIDER_SPEC as DIVIDER_SPEC,
-    LVS_ROUTES as LVS_ROUTES,
     PASSIVES_DIR as PASSIVES_DIR,
     PASSIVES_SPEC as PASSIVES_SPEC,
     PASS_ARRAY_DIR as PASS_ARRAY_DIR,
@@ -132,8 +130,8 @@ def tool_path(name: str) -> str | None:
     return shutil.which(name)
 
 
-def check_env(lvs_route: str, verbose: bool = True) -> tuple[bool, Pdk | None]:
-    """Check the tools and PDK files required for the selected LVS route."""
+def check_env(verbose: bool = True) -> tuple[bool, Pdk | None]:
+    """Check the tools and PDK files the flow requires."""
     ok = True
     rows = []
     for tool, why in (
@@ -159,8 +157,6 @@ def check_env(lvs_route: str, verbose: bool = True) -> tuple[bool, Pdk | None]:
             (pdk.klayout_dir / "drc" / "rule_decks", "DRC rule decks"),
             (pdk.klayout_dir / "pymacros", "PCell library"),
         ]
-        if lvs_route == "pdk-deck":
-            required_paths.append((pdk.klayout_dir / "lvs" / "gf180mcu.lvs", "LVS deck"))
         for sub, label in required_paths:
             if not sub.exists():
                 ok = False
@@ -171,13 +167,6 @@ def check_env(lvs_route: str, verbose: bool = True) -> tuple[bool, Pdk | None]:
         for tool, path, why in rows:
             print(f"  {tool:<8} {path}")
             print(f"           {why}")
-        if tool_path("pmap") is None:
-            print(
-                "  pmap     NOT FOUND -- not required; the PDK decks' memory "
-                "logger calls it,\n"
-                "           and drclvs.py supplies a ps(1)-backed stand-in on "
-                "hosts without it."
-            )
         print(f"\npdk:\n  {pdk_line}")
         if pdk is not None and pdk.variant[-1] not in VARIANT_SWITCHES:
             print(
@@ -192,63 +181,6 @@ def check_env(lvs_route: str, verbose: bool = True) -> tuple[bool, Pdk | None]:
                 "what is missing."
             )
     return ok, pdk
-
-
-# --------------------------------------------------------------------------
-# host portability: the PDK decks' `pmap` dependency
-# --------------------------------------------------------------------------
-
-# The gf180mcu LVS deck (libs.tech/klayout/tech/lvs/gf180mcu.lvs, around its
-# line 74) installs a Ruby Logger formatter that shells out to pmap(1) on
-# EVERY log line:
-#
-#     "#{datetime}: Memory Usage (" + `pmap #{Process.pid} | tail -1`[10, 40].strip + ...
-#
-# The DRC deck no longer does this -- the pinned revision's driver
-# (tech/drc/gf180mcu.drc) reads memory via KLayout's own API
-# (`RBA::Timer.memory_size`) and never shells out -- but the shim must stay
-# for stage 5+ (LVS).
-#
-# pmap is procps, i.e. Linux-only. On a host without it the backtick returns
-# "", `""[10, 40]` is nil, and `nil.strip` raises -- so the deck dies on its
-# very first logger.info(), before it has run a single rule. The failure reads
-# as `undefined method 'strip' for nil` in gf180mcu.lvs, which looks like a
-# deck bug rather than a missing utility.
-#
-# Rather than let that make the whole flow Linux-only, supply a pmap that
-# reports the process's real RSS via ps(1), on PATH for the deck subprocesses
-# only. Truthful (the number is this process's actual resident size, in KiB,
-# which is what pmap's own `total` line reports) and scoped (it lives in the
-# gitignored run directory and is never put on the caller's PATH).
-PMAP_SHIM = """\
-#!/bin/sh
-# pmap(1) stand-in, written by layout/drclvs.py for hosts without procps.
-# Emits one pmap-style "total <N>K" line for the pid in $1, from ps(1)'s RSS,
-# because the gf180mcu decks' logger parses column 10.. of `pmap <pid> | tail -1`.
-rss=$(ps -o rss= -p "${1:-$$}" 2>/dev/null | tr -d ' ')
-[ -n "$rss" ] || rss=0
-printf 'total %12sK\\n' "$rss"
-"""
-
-
-def deck_env(run_dir: Path) -> tuple[dict[str, str], str]:
-    """Environment for a PDK-deck klayout subprocess.
-
-    Returns ``(env, provenance)`` where ``provenance`` is ``"host"`` when the
-    host has a real pmap(1) and ``"shimmed"`` when this function supplied the
-    stand-in above -- the run record prints it, so a record never implies a
-    stock toolchain when one stage ran against a substitute.
-    """
-    env = dict(os.environ)
-    if tool_path("pmap") is not None:
-        return env, "host"
-    shim_dir = run_dir / "shims"
-    shim_dir.mkdir(parents=True, exist_ok=True)
-    shim = shim_dir / "pmap"
-    shim.write_text(PMAP_SHIM)
-    shim.chmod(0o755)
-    env["PATH"] = os.pathsep.join([str(shim_dir), env.get("PATH", "")])
-    return env, "shimmed"
 
 
 # --------------------------------------------------------------------------
@@ -350,9 +282,7 @@ def export_netlist(pdk: Pdk, spec: CellSpec, outdir: Path) -> str:
     # This runs BEFORE the SIM_FORM_RE guard on purpose: whatever
     # rewrite_passives() declined to touch is still a hard failure below.
     try:
-        text, rewritten = rewrite_passives(
-            text, cap_pdk_params=spec.lvs_route == "klt"
-        )
+        text, rewritten = rewrite_passives(text, cap_pdk_params=True)
     except LvsFormError as exc:
         raise StageError(f"{exc}\n--- exported ---\n{text}") from exc
 
@@ -419,118 +349,6 @@ def export_netlist(pdk: Pdk, spec: CellSpec, outdir: Path) -> str:
 # stage 5/6 -- LVS
 # --------------------------------------------------------------------------
 
-def lvs_switches(
-    pdk: Pdk, spec: CellSpec, gds: Path, netlist: Path, lvsdb: Path, extracted: Path
-) -> dict[str, str]:
-    """The ``-rd`` switch set the LVS stage passes to the PDK's deck.
-
-    The deck is a Ruby script: ``-rd key=value`` only sets a ``$key``
-    global, and a global the deck never dereferences is silently unused --
-    the invocation looks valid while the code claims an intent the deck
-    never carries out (the same silent-ignore failure the DRC driver
-    documents). So every key here is one the pinned deck actually reads:
-    layout/tests/test_lvs_switches.py holds this dict to the deck's
-    dereferenced ``$global`` set and fails loudly on a stale key.
-
-    Deliberately ABSENT (dead on the pinned revision, dropped in issue
-    #691): ``thr`` (no thread pool switch in the LVS deck), ``lvs_sub``
-    (the deck names the substrate itself --
-    rule_decks/substrate_connections.lvs hardcodes ``connect_global``),
-    ``scale`` and ``schematic_simplify`` (never dereferenced; the compare
-    options the deck does take are the explicit per-side switches below).
-    """
-    return {
-        "input": str(gds),
-        "schematic": str(netlist),
-        "report": str(lvsdb),
-        "target_netlist": str(extracted),
-        "topcell": spec.top_cell,
-        "run_mode": "deep",
-        "verbose": "false",
-        "spice_net_names": "true",
-        "spice_comments": "false",
-        "net_only": "false",
-        # The pinned runset reads every compare-affecting option as its own
-        # -rd global, each defaulting to FALSE through `bool_check?`
-        # (tech/lvs/gf180mcu.lvs:109): nothing is derived any more. The two
-        # defaults below would silently change what the compare sees, so
-        # both are passed explicitly:
-        #   * SIMPLIFY comes from $simplify alone (gf180mcu.lvs:149) and
-        #     gates BOTH sides -- `netlist.simplify` and `schematic.simplify`
-        #     (gf180mcu.lvs:427-428) collapse series/parallel device chains
-        #     before comparing. For a one-device cell that is invisible. For
-        #     a unit-resistor string it folds the 18 drawn units into two
-        #     lumped resistors, so the compare would stop being able to tell
-        #     an 18-unit string from one long strip -- exactly the property
-        #     DR-0003 asks the divider to preserve. CellSpec's
-        #     simplify_extracted is that choice, so the switch follows it.
-        #   * IMPLICIT_CONNECT comes from $implicit_connect alone
-        #     (gf180mcu.lvs:179) and gates `connect_implicit('*')`
-        #     (gf180mcu.lvs:415). Without it, same-named nets that touch only
-        #     through the extraction stay separate nets: drclvs_passives
-        #     draws no strapping metal (layout/passives/gen_gds.py) precisely
-        #     so that join is what lands its two `S` straps and two `G`
-        #     labels on one net each.
-        "simplify": "true" if spec.simplify_extracted else "false",
-        "implicit_connect": "true",
-        # top_lvl_pins is an independent switch in the pinned runset
-        # (gf180mcu.lvs:159) -- not SIMPLIFY's off-toggle the pre-bump deck
-        # derived. Kept paired with simplify_extracted: this is the
-        # combination the verification probes ran, the divider keeping
-        # top-level pin creation on as it always has.
-        "top_lvl_pins": "false" if spec.simplify_extracted else "true",
-        "combine": "false",
-        "purge": "false",
-        "purge_nets": "false",
-        "poly_res": spec.poly_res,
-        # The MIM flavour the deck extracts this run -- and the only flavour
-        # lvs_form.py's renderer lets a C line name. The switch value and
-        # the registered class are one pairing transcribed in one place
-        # (lvs_form.MIMCAP_SWITCH <-> lvs_form.MIMCAP_CLASS), so this
-        # literal and the renderer cannot drift apart (issue #680).
-        "mim_cap": MIMCAP_SWITCH,
-        **variant_switches(pdk),
-    }
-
-
-def run_lvs(
-    pdk: Pdk, spec: CellSpec, gds: Path, netlist: Path, run_dir: Path, log: Path, tag: str
-) -> dict:
-    """The raw PDK-runset LVS route (``CellSpec.lvs_route == "pdk-deck"``)."""
-    lvsdb = run_dir / f"{tag}.lvsdb"
-    extracted = run_dir / f"{tag}_extracted.cir"
-    switches = lvs_switches(pdk, spec, gds, netlist, lvsdb, extracted)
-    cmd = ["klayout", "-b", "-r", str(pdk.klayout_dir / "lvs" / "gf180mcu.lvs")]
-    for key, value in switches.items():
-        cmd += ["-rd", f"{key}={value}"]
-    env, pmap_provenance = deck_env(run_dir)
-    output = run_logged(cmd, log, f"LVS ({tag})", env=env)
-
-    # The deck reports its own verdict; klayout exits 0 either way, so the log
-    # IS the contract. Demand exactly one of the two verdicts so that a deck
-    # that fell over before comparing is a hard error, not a silent pass.
-    matched = "INFO : Congratulations! Netlists match." in output
-    mismatched = "ERROR : Netlists don't match" in output
-    if matched == mismatched:
-        raise StageError(
-            f"the LVS deck did not report a verdict for {tag} (matched="
-            f"{matched}, mismatched={mismatched}) -- see {log}"
-        )
-    if not lvsdb.is_file():
-        raise StageError(f"LVS produced no report database at {lvsdb}")
-    return {
-        "match": matched,
-        "lvsdb": lvsdb,
-        "extracted": extracted if extracted.is_file() else None,
-        "pmap": pmap_provenance,
-        "warnings": [
-            line.split(") : ", 1)[-1]
-            for line in output.splitlines()
-            if "WARNING" in line or "Must-connect" in line
-        ],
-    }
-
-
 def build_klt_lvs_request(
     spec: CellSpec, pdk: Pdk, layout_ref: str, netlist_ref: str
 ) -> dict:
@@ -538,12 +356,11 @@ def build_klt_lvs_request(
 
     Mirrors 2AMLogic/gf180-bandgap's request shape (same layout/reference
     keys; reports land in the same ``layout/lvs/reports/<cell>/`` tree).
-    Three knobs are this repo's own, each carried from the raw route's
-    ``lvs_switches()``:
+    Three knobs are this repo's own:
 
-    * ``deck_options`` -- the curated deck's flavour selectors, the
-      counterparts of the raw route's ``poly_res`` / ``mim_cap`` /
-      ``metal_top`` switches. ``mim_cap`` uses the curated deck's own class
+    * ``deck_options`` -- the curated deck's flavour selectors:
+      ``poly_res`` per cell, the MIM flavour, and ``metal_top`` for the
+      installed variant. ``mim_cap`` uses the curated deck's own class
       spelling (``lvs_form.MIMCAP_CURATED_OPTION``; the divergence from the
       PDK's current ``fF`` spelling is 2AMLogic/klayout-tools#7031).
     * ``reference.form: "subckt-call"`` + ``reference.deck: "gf180mcu"`` --
@@ -593,7 +410,7 @@ def build_klt_lvs_request(
 def run_klt_lvs(
     spec: CellSpec, request: dict, request_path: Path, report_path: Path, log: Path
 ) -> dict:
-    """One ``klt lvs`` compare (``CellSpec.lvs_route == "klt"``).
+    """One ``klt lvs`` compare -- the flow's only LVS route.
 
     Writes ``request`` to ``request_path`` (paths inside it must already
     be relative to that file's directory -- see
@@ -649,11 +466,9 @@ def run_klt_lvs(
 # plumbing
 # --------------------------------------------------------------------------
 
-def run_logged(
-    cmd: list[str], log: Path, what: str, env: dict[str, str] | None = None
-) -> str:
+def run_logged(cmd: list[str], log: Path, what: str) -> str:
     log.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    proc = subprocess.run(cmd, capture_output=True, text=True)
     output = proc.stdout + proc.stderr
     log.write_text(output)
     if proc.returncode != 0:
@@ -670,7 +485,7 @@ def run_logged(
 
 def run(args: argparse.Namespace) -> int:
     spec = CELLS[args.cell]
-    ok, pdk = check_env(spec.lvs_route, verbose=args.check_env)
+    ok, pdk = check_env(verbose=args.check_env)
     if args.check_env:
         return 0 if ok else 2
     if not ok or pdk is None:
@@ -895,42 +710,32 @@ def run(args: argparse.Namespace) -> int:
         failures.extend(f"ERC supply run: {failure}" for failure in erc_failures)
 
     # ---- LVS -------------------------------------------------------------
-    if spec.lvs_route == "klt":
-        reports_dir = LVS_REPORTS_DIR / spec.key
-        request_path = (
-            reports_dir / f"{rid}.lvs-request.json"
-            if committed_reports
-            else run_dir / f"{spec.cell}.lvs-request.json"
-        )
-        report_path = (
-            reports_dir / f"{rid}.lvs.json"
-            if committed_reports
-            else run_dir / f"{spec.cell}.lvs.json"
-        )
-        request = build_klt_lvs_request(
-            spec, pdk,
-            os.path.relpath(stage_gds, request_path.parent),
-            os.path.relpath(committed, request_path.parent),
-        )
-        lvs = run_klt_lvs(spec, request, request_path, report_path, run_dir / "lvs.log")
-        summary["lvs"] = {
-            "match": lvs["match"],
-            "warnings": lvs["warnings"],
-            "engine": f"klt lvs ({lvs['engine']})",
-            "report": (
-                str(report_path.relative_to(REPO_ROOT)) if committed_reports else None
-            ),
-        }
-        mismatch_where = f"see {report_path}"
-    else:
-        lvs = run_lvs(pdk, spec, stage_gds, netlist, run_dir, run_dir / "lvs.log", "lvs")
-        summary["lvs"] = {
-            "match": lvs["match"],
-            "warnings": lvs["warnings"],
-            "engine": "PDK gf180mcu.lvs runset (raw klayout -b -r)",
-        }
-        summary["pmap"] = lvs["pmap"]
-        mismatch_where = f"see {lvs['lvsdb']}"
+    reports_dir = LVS_REPORTS_DIR / spec.key
+    request_path = (
+        reports_dir / f"{rid}.lvs-request.json"
+        if committed_reports
+        else run_dir / f"{spec.cell}.lvs-request.json"
+    )
+    report_path = (
+        reports_dir / f"{rid}.lvs.json"
+        if committed_reports
+        else run_dir / f"{spec.cell}.lvs.json"
+    )
+    request = build_klt_lvs_request(
+        spec, pdk,
+        os.path.relpath(stage_gds, request_path.parent),
+        os.path.relpath(committed, request_path.parent),
+    )
+    lvs = run_klt_lvs(spec, request, request_path, report_path, run_dir / "lvs.log")
+    summary["lvs"] = {
+        "match": lvs["match"],
+        "warnings": lvs["warnings"],
+        "engine": f"klt lvs ({lvs['engine']})",
+        "report": (
+            str(report_path.relative_to(REPO_ROOT)) if committed_reports else None
+        ),
+    }
+    mismatch_where = f"see {report_path}"
     print(
         f"[{stage_no}/{total}] lvs         : {'MATCH' if lvs['match'] else 'MISMATCH'} "
         f"[{summary['lvs']['engine']}]"
@@ -946,30 +751,25 @@ def run(args: argparse.Namespace) -> int:
     # back at stage 2: the cell's own topology/parameter pair (MOS_CONTROLS,
     # or PASSIVE_CONTROLS for an all-passive cell such as the divider), plus
     # one per passive element class the netlist contains. Each control runs
-    # through the SAME route the LVS stage took -- a control that only exercised
-    # the other route would prove nothing about the report being committed.
+    # through the SAME ``klt lvs`` request shape the LVS stage used -- a
+    # control exercised any other way would prove nothing about the report
+    # being committed.
     summary["lvs_negative_controls"] = {}
     for control in controls.values():
         tag, what, implication = control.tag, control.what, control.implication
         bad = run_dir / f"{spec.cell}.control-{tag}.spice"
         bad.write_text(apply_control(spec, control, netlist_text))
-        if spec.lvs_route == "klt":
-            request = build_klt_lvs_request(
-                spec, pdk,
-                os.path.relpath(stage_gds, run_dir),
-                bad.name,  # sits beside the scratch request below
-            )
-            result = run_klt_lvs(
-                spec, request,
-                run_dir / f"{spec.cell}.control-{tag}.lvs-request.json",
-                run_dir / f"{spec.cell}.control-{tag}.lvs.json",
-                run_dir / f"lvs-control-{tag}.log",
-            )
-        else:
-            result = run_lvs(
-                pdk, spec, stage_gds, bad, run_dir,
-                run_dir / f"lvs-control-{tag}.log", f"control-{tag}",
-            )
+        request = build_klt_lvs_request(
+            spec, pdk,
+            os.path.relpath(stage_gds, run_dir),
+            bad.name,  # sits beside the scratch request below
+        )
+        result = run_klt_lvs(
+            spec, request,
+            run_dir / f"{spec.cell}.control-{tag}.lvs-request.json",
+            run_dir / f"{spec.cell}.control-{tag}.lvs.json",
+            run_dir / f"lvs-control-{tag}.log",
+        )
         summary["lvs_negative_controls"][tag] = {
             "match": result["match"], "mutation": what,
         }
@@ -1130,14 +930,6 @@ def write_record(rid: str, summary: dict, pdk: Pdk, spec: CellSpec) -> Path:
                 f"- Report `{summary['erc']['report']}` (klt erc, findings-only)"
             )
 
-    pmap_row = (
-        f"`{summary['pmap']}` (the PDK decks' memory logger; `shimmed` = this "
-        "host has no procps pmap(1) and `drclvs.py` supplied a ps(1)-backed "
-        "stand-in)"
-        if summary.get("pmap")
-        else "not driven (no raw PDK deck ran this flow; klt-driven stages "
-        "have no pmap dependency)"
-    )
     body = f"""# DRC/LVS run `{rid}` -- `{spec.key}`
 
 Produced by `python3 layout/drclvs.py --cell {spec.key} --record`. Append-only:
@@ -1150,7 +942,6 @@ a re-run mints a new record rather than editing this one.
 | klayout | `{tool_version('klayout', ['-b', '-v'])}` |
 | klt | `{tool_version('klt', ['--version'])}` |
 | xschem | `{tool_version('xschem', ['--version'])}` |
-| pmap | {pmap_row} |
 
 ## Results
 
