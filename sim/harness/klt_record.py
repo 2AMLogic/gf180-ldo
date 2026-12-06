@@ -433,7 +433,6 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("slug")
     ap.add_argument("--record-id", required=True)
-    ap.add_argument("--dut", help="repo-relative DUT netlist (default: the manifest's)")
     ap.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
                     help="the --param overrides the klt_run.py run used (recorded on the Driver line)")
     args = ap.parse_args(argv)

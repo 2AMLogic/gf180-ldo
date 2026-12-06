@@ -192,7 +192,7 @@ class StoreRun(unittest.TestCase):
     #: test is not routed through the previous attempt's failing stub.
     _put_files = staticmethod(es.put_files)
 
-    def _mint(self, rid: str | None = None, **kw):
+    def _mint(self, rid: str | None = None, *, extra=(), **kw):
         # `store_files` resolves `put_files` from the module at call time, so
         # patching it here routes every put through the shared `fake_klt` stub.
         self._patch(es, "put_files",
@@ -200,7 +200,7 @@ class StoreRun(unittest.TestCase):
                         files, root, run=fake_klt(self.objects, **kw)))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = kr.main([SLUG, "--record-id", self.RID if rid is None else rid])
+            rc = kr.main([SLUG, "--record-id", self.RID if rid is None else rid, *extra])
         self.out, self.err = out.getvalue(), err.getvalue()
         return rc
 
@@ -297,6 +297,21 @@ class StoreRun(unittest.TestCase):
             kr.main([SLUG, "--record-id", "20261113-absent-0abcdef"])
         self.assertIn("no staged run", str(cm.exception))
         self.assertFalse((self.repo / "manifests").exists())
+
+    def test_an_explicit_dut_option_is_an_argument_error_before_anything_is_written(self):
+        """Issue #983: the recorded netlist and its hash come from the loaded
+        testbench, never from ``--dut``, so a mint that accepted the flag
+        reported a selection it had ignored. The flag is no longer declared:
+        argparse exits 2 before the staged run is read or anything is stored."""
+        with self.assertRaises(SystemExit) as cm:
+            self._mint(extra=["--dut", "hermit-nonexistent.spice"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertFalse(self.objects)
+        self.assertFalse((self.repo / "manifests").exists())
+        self.assertFalse((self.exp / "records").exists())
+        self.assertFalse((self.exp / "corners").exists())
+        self.assertFalse((self.exp / "netlist-snapshots").exists())
+        self.assertTrue((self.stage / "new" / "tt_27c_3.30v.log").is_file())
 
     def test_a_staged_run_with_no_report_is_refused_before_minting(self):
         """The empty-`corner_dir` guard fires end to end: nothing is stored
