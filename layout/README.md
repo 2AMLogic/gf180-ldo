@@ -66,9 +66,8 @@ A run takes about a minute and prints one line per stage:
 ```
 
 Exit status is 0 only if every stage passed. On failure the run directory
-(`layout/.work/<record-id>/`, gitignored) is kept, with the raw KLayout logs,
-the `.lyrdb` DRC report, the `.lvsdb` LVS database and the extracted netlist in
-it.
+(`layout/.work/<record-id>/`, gitignored) is kept, with the stage logs, the
+freshly built GDS and the scratch klt request/report documents in it.
 
 ## What is here
 
@@ -150,7 +149,7 @@ tells you which are missing.
 
 | Tool | Why | How |
 | --- | --- | --- |
-| `klayout` (≥ 0.28) | the DRC/LVS engine — runs the PDK's own decks via `klayout -b -r` | `apt-get install klayout`, or a build from [klayout.de](https://www.klayout.de) |
+| `klayout` (≥ 0.28) | runs the GDS generators (`klayout -b -r`) and, under `klt drc --engine klayout`, the PDK's own DRC deck | `apt-get install klayout`, or a build from [klayout.de](https://www.klayout.de) |
 | `klt` | [klayout-tools](https://github.com/2AMLogic/klayout-tools): headless, JSON-contracted DRC | `uv tool install klayout-tools==0.8.0` (or `pipx install klayout-tools==0.8.0`) |
 | `xschem` **≥ 3.4.6** | exports the LVS reference netlist from the schematic | build from source — see [`docs/environment-setup.md`](../docs/environment-setup.md) |
 | gf180mcu PDK | rule decks, LVS deck, PCells | `ciel enable --pdk-family gf180mcu -l gf180mcu_fd_pr f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` (ciel 2.6.1) — same install `sim/` uses |
@@ -617,10 +616,10 @@ the tool versions, the PDK variant and open_pdks hash, both DRC results with
 their rule-category counts and coverage quotes, the LVS verdict, every control
 verdict, and the committed-artifact list.
 
-The run directory itself (`layout/.work/`) is scratch and gitignored — the
-`.lyrdb` / `.lvsdb` databases are large, machine-specific and regenerable. The
-record is the evidence — and, since issue #784, so are the klt reports and the
-GDS they pin:
+The run directory itself (`layout/.work/`) is scratch and gitignored — its
+stage logs, GDS and scratch request/report documents are machine-specific and
+regenerable. The record is the evidence — and, since issue #784, so are the klt
+reports and the GDS they pin:
 
 - **The GDS.** The three design cells commit their generated GDS at
   `layout/<cell>/<cell>.gds`. Every later stage runs against the *committed*

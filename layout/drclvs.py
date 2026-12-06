@@ -135,7 +135,8 @@ def check_env(verbose: bool = True) -> tuple[bool, Pdk | None]:
     ok = True
     rows = []
     for tool, why in (
-        ("klayout", "DRC/LVS engine; runs the PDK's own decks (klayout -b -r)"),
+        ("klayout", "runs the GDS generators (klayout -b -r) and, under klt, "
+                    "the PDK's DRC deck"),
         ("klt", "klayout-tools: JSON-contracted DRC (klt drc --deck gf180mcu)"),
         ("xschem", "schematic capture; exports the LVS reference netlist"),
     ):
