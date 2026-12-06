@@ -2299,79 +2299,55 @@ class CountingRows(list):
         return super().__iter__()
 
 
-def _pre970_state_table(rows: list) -> list[str]:
-    """``record.state_table`` exactly as it stood before #970: the oracle.
+def archived_table(record_id: str, heading: str) -> list[str]:
+    """One table of an archived record, by the heading that introduces it.
 
-    The pre-change code, grouping the whole list once per key, kept so the
-    test below compares the single-grouping renderer against what the
-    committed records were rendered with rather than against a copy of
-    itself.
+    `render_record` indents a table two spaces inside its numbered list, and
+    that indent is the only thing removed here: the lines come back as
+    archived otherwise, so a renderer compared with them is checked on its
+    header and separator as well as on every data row.
     """
-    rec = sweep.record
-    keyfn = lambda r: (r.variant, r.phase, r.ssr_cmd)
-    out = ["| phase | V(SSR) | variant | worst PM (deg) | GM there (dB) | f0 there (Hz) | worst corner / config | VOUT there (V) | I_inj there (uA) |",
-           "|---|---|---|---|---|---|---|---|---|"]
-    for key in sorted(rec.group(rows, keyfn), key=rec._state_order):
-        bucket = rec.group(rows, keyfn)[key]
-        measured = [r for r in bucket if r.pm_deg is not None]
-        if not measured:
-            out.append(
-                f"| `{key[1]}` | {key[2]} | `{key[0]}` | *no 0 dB crossing at "
-                f"any of the {len(bucket)} points* | - | - | - | "
-                f"{bucket[0].vout_v:.4g} | {bucket[0].iinj_a * 1e6:+.3f} |")
-            continue
-        w = rec.worst_of(measured)
-        out.append(
-            f"| `{key[1]}` | {key[2]} | `{key[0]}` | **{rec.pm_str(w)}** | "
-            f"{rec.gm_str(w)} | {rec._hz(w.f0_hz)} | `{w.corner_id}` / {w.cfg_id} | "
-            f"{w.vout_v:.4g} | {w.iinj_a * 1e6:+.3f} |")
-    return out
-
-
-def _pre970_handover_table(rows: list, corner_id: str) -> list[str]:
-    """``record.handover_table`` exactly as it stood before #970: the oracle.
-
-    The minimum effective capacitance is re-evaluated inside the row filter,
-    over the WHOLE input, for every row that reaches that clause.
-    """
-    sel = [r for r in rows
-           if r.corner_id == corner_id and r.phase == "ramp"
-           and r.ceff_f == min(r2.ceff_f for r2 in rows)
-           and abs(r.esr_ohm - 0.1) < 1e-12]
-    out = ["| V(SSR) | variant | landed VOUT (V) | landed FB (V) | I_inj into FB (uA) | 1.5*V(SSR) (V) |",
-           "|---|---|---|---|---|---|"]
-    for key in sorted({(r.ssr_cmd, r.variant) for r in sel},
-                      key=lambda k: (float(k[0]), k[1])):
-        for r in sel:
-            if (r.ssr_cmd, r.variant) == key:
-                out.append(
-                    f"| {r.ssr_cmd} | `{r.variant}` | {r.vout_v:.5f} | "
-                    f"{r.fb_v:.5f} | {r.iinj_a * 1e6:+.4f} | "
-                    f"{1.5 * r.ssr_v:.5f} |")
+    path = _TB.parent / "records" / f"{record_id}.md"
+    lines = path.read_text().splitlines()
+    at = [i for i, ln in enumerate(lines) if heading in ln]
+    if len(at) != 1:
+        raise ValueError(f"{heading!r} introduces {len(at)} passages in "
+                         f"record {record_id}, not one")
+    table = []
+    for ln in lines[at[0]:]:
+        if not ln.startswith("  |"):
+            if table:
                 break
-    return out
+            continue
+        table.append(ln[2:])
+    return table
 
 
 class TestRecordTablesScanTheMatrixOnce(unittest.TestCase):
-    """`state_table` and `handover_table` walk the matrix once each (#970).
+    """`state_table` and `handover_table` walk the matrix once each (#970),
+    and render what the archive holds.
 
     Both renderers build their table from the whole matrix, and both used to
     rescan it per output row: `state_table` grouped the full list once for
-    the keys and then once more for every key -- 21 passes over the committed
-    record's 11,450 rows for 20 data rows -- and `handover_table` re-evaluated
-    the grid's smallest effective capacitance, over the whole input, for
-    every ramp row at the requested corner: 121 passes for 12 data rows.
-    Neither value depends on the key or the row it is looked up for, so one
-    grouping and one minimum are enough.
+    the keys and then once more for every key, and `handover_table`
+    re-evaluated the grid's smallest effective capacitance, over the whole
+    input, for every ramp row at the requested corner. Neither value depends
+    on the key or the row it is looked up for, so one grouping and one
+    minimum are enough.
 
     The pass counts are pinned here, and so is the contract the change had to
-    keep: byte-identical lines against the pre-#970 renderers on the
-    committed matrix, on empty input and on an absent corner; the hand-over
-    minimum taken over the WHOLE input, so a corner that lacks the grid's
-    smallest capacitance renders no rows even when it has larger ones; and
-    the header alone, never an exception, on an empty matrix. The committed
-    matrix exercises both branches of `state_table` -- its first data row is
-    a bucket with no 0 dB crossing, its second a measured one.
+    keep. Its oracle is the archive, which no edit to the renderers or their
+    shared formatting helpers can move: record `20260910-015601-2387ece` was
+    rendered by the pre-#970 code, and every line the renderers produce from
+    that record's replayed matrix -- header, separator, ordering, first row
+    and numbers alike -- is compared with the table archived under its
+    heading. What the committed matrix cannot show is stated directly: the
+    header alone, never an exception, on an empty matrix and at an absent
+    corner; and the hand-over minimum taken over the WHOLE input, so a corner
+    that lacks the grid's smallest capacitance renders no rows even when it
+    has larger ones. The committed matrix exercises both branches of
+    `state_table` -- its first data row is a bucket with no 0 dB crossing,
+    its second a measured one.
     """
 
     RECORD = "20260910-015601-2387ece"
@@ -2387,13 +2363,19 @@ class TestRecordTablesScanTheMatrixOnce(unittest.TestCase):
             row_from_csv(d, num=record_compare.parse_num, allow_missing_gm=True)
             for d in matrix.values()
         ]
+        cls.archived_state = archived_table(
+            cls.RECORD, "**2. Worst-case margin per ramp state and DUT "
+                        "variant**")
+        cls.archived_handover = archived_table(
+            cls.RECORD, "**1. What the DC hand-over actually does**")
 
     def test_the_replay_is_the_whole_committed_matrix(self):
-        """The sizes the pass counts below are read against.
+        """The fixture is the record's whole matrix, and the pass counts below
+        are taken over all of it.
 
-        20 state keys mean the pre-#970 renderer grouped 1 + 20 times, and
-        120 ramp rows at the hand-over corner mean it took the minimum
-        1 + 120 times.
+        Its 20 state keys are the state table's 20 data rows, and 120 ramp
+        rows stand at the hand-over corner, of which the capacitance and ESR
+        filter keeps the 12 the archived table shows.
         """
         self.assertEqual(len(self.matrix), 11450)
         self.assertEqual(
@@ -2407,31 +2389,26 @@ class TestRecordTablesScanTheMatrixOnce(unittest.TestCase):
         lines = sweep.record.state_table(counted)
         self.assertEqual(len(lines) - 2, 20)
         self.assertEqual(counted.passes, 1)
-        legacy = CountingRows(self.matrix)
-        _pre970_state_table(legacy)
-        self.assertEqual(legacy.passes, 21)
 
     def test_handover_table_reads_the_matrix_at_most_twice(self):
         counted = CountingRows(self.matrix)
         lines = sweep.record.handover_table(counted, self.HANDOVER_CORNER)
         self.assertEqual(len(lines) - 2, 12)
         self.assertLessEqual(counted.passes, 2)
-        legacy = CountingRows(self.matrix)
-        _pre970_handover_table(legacy, self.HANDOVER_CORNER)
-        self.assertEqual(legacy.passes, 121)
 
-    def test_lines_match_the_pre970_renderers_byte_for_byte(self):
-        for label, rows, corner in (
-            ("committed", self.matrix, self.HANDOVER_CORNER),
-            ("empty", [], self.HANDOVER_CORNER),
-            ("absent corner", self.matrix, "no_such_corner_27c_3.30v"),
+    def test_the_committed_tables_match_the_archived_record(self):
+        """Every line of both tables, headers included, as archived."""
+        self.assertEqual(len(self.archived_state), 22)
+        self.assertEqual(len(self.archived_handover), 14)
+        for label, rendered, archived in (
+            ("state", sweep.record.state_table(self.matrix),
+             self.archived_state),
+            ("hand-over",
+             sweep.record.handover_table(self.matrix, self.HANDOVER_CORNER),
+             self.archived_handover),
         ):
             with self.subTest(label):
-                self.assertEqual(sweep.record.state_table(rows),
-                                 _pre970_state_table(rows))
-                self.assertEqual(
-                    sweep.record.handover_table(rows, corner),
-                    _pre970_handover_table(rows, corner))
+                self.assertEqual(rendered, archived)
 
     def test_the_committed_tables_keep_their_ordering_and_first_row(self):
         state = sweep.record.state_table(self.matrix)
@@ -2445,27 +2422,35 @@ class TestRecordTablesScanTheMatrixOnce(unittest.TestCase):
         self.assertEqual(handover[2], self.FIRST_HANDOVER_ROW)
 
     def test_handover_minimum_is_over_the_whole_input_not_the_corner(self):
+        """The grid's smallest capacitance is at `ff` only.
+
+        So `tt` -- which has ramp rows at two larger ones -- renders no rows
+        at all, and `ff` renders both of its rows, as written out here.
+        """
         rows = [row(corner_id="tt_27c_3.30v", ssr_cmd=str(v), ssr_v=v,
                     vout_v=1.5 * v, ceff_f=c)
                 for v in (0.05, 1.15) for c in (1e-6, 4.7e-6)]
         rows += [row(corner_id="ff_27c_3.30v", ssr_cmd=str(v), ssr_v=v,
                      vout_v=1.5 * v, ceff_f=0.47e-6)
                  for v in (0.05, 1.15)]
-        # The grid's smallest capacitance is at `ff` only, so `tt` -- which
-        # has ramp rows at two larger ones -- renders no rows at all.
         tt = sweep.record.handover_table(rows, "tt_27c_3.30v")
-        self.assertEqual(tt, sweep.record.handover_table([], "tt_27c_3.30v"))
-        self.assertEqual(tt, _pre970_handover_table(rows, "tt_27c_3.30v"))
+        self.assertEqual(tt, self.archived_handover[:2])
         ff = sweep.record.handover_table(rows, "ff_27c_3.30v")
-        self.assertEqual(len(ff) - 2, 2)
-        self.assertEqual(ff, _pre970_handover_table(rows, "ff_27c_3.30v"))
+        self.assertEqual(ff, self.archived_handover[:2] + [
+            "| 0.05 | `device` | 0.07500 | 1.20000 | +5.7500 | 0.07500 |",
+            "| 1.15 | `device` | 1.72500 | 1.20000 | +0.2500 | 1.72500 |",
+        ])
 
     def test_an_empty_matrix_renders_the_header_alone(self):
         self.assertEqual(sweep.record.state_table([]),
-                         sweep.record.state_table(self.matrix)[:2])
+                         self.archived_state[:2])
         self.assertEqual(sweep.record.handover_table([], self.HANDOVER_CORNER),
-                         sweep.record.handover_table(
-                             self.matrix, self.HANDOVER_CORNER)[:2])
+                         self.archived_handover[:2])
+
+    def test_an_absent_corner_renders_the_header_alone(self):
+        absent = "no_such_corner_27c_3.30v"
+        self.assertEqual(sweep.record.handover_table(self.matrix, absent),
+                         self.archived_handover[:2])
 
 
 class TestRenderRecordSmoke(unittest.TestCase):
