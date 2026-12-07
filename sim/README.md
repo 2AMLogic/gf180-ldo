@@ -524,9 +524,10 @@ netlist snapshot, graded with `report.evaluate_checks`, and writes the
 old-vs-new table against the newest earlier record (a *Reading* is written by
 hand).
 
-Each `tb.json` bench's latest record id, verdict and freshness is in
-`sim/CHARACTERIZATION.md`, which `sim/build_characterization_report.py`
-generates and CI regenerates and diffs on every build.
+For benches used to grade the ratified specifications, [the characterization
+report](CHARACTERIZATION.md) lists the cited record ID, verdict and freshness,
+and CI verifies the report by regenerating it with
+[`sim/build_characterization_report.py`](build_characterization_report.py).
 
 For the three sweeps #472 changed (`dropout-vs-load`, `line-regulation` and
 `load-regulation`), running the same request on the image's `c6d73a3` and on
