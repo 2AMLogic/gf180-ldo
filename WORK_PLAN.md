@@ -1,7 +1,7 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-06T08:54:12Z (snapshot; compare against live labels)_
+_Generated: 2026-12-06T22:02:25Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,7 +25,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#983**: Remove the ignored --dut option from the batch record writer
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -42,6 +42,7 @@ Issues currently being built (`loom:building`).
 - **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin)
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR
 - **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence
+- **#992**: Use the archived loop-gain tables as the regression oracle and delete both legacy renderers
 
 ## PRs Awaiting Review
 
@@ -76,13 +77,13 @@ Issues carrying `loom:curated`.
 - **#786**: T1 item 7 groundwork: `klt pex` schematic-vs-extracted delta on `pass_array` (dropout and on-resistance), ahead of the full post-layout re-run *(curated)* *(held)*
 - **#793**: Place the Doctor run for PR #791 on a batch-enabled worker *(curated)* *(held)*
 - **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence *(curated)*
+- **#983**: Remove the ignored --dut option from the batch record writer *(curated)*
+- **#992**: Use the archived loop-gain tables as the regression oracle and delete both legacy renderers *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#170**: [Epic #542] 3A — gf180-ldo maturation + Challenge #5 brief *(architect)* *(held)*
-- **#983**: Remove the ignored --dut option from the batch record writer *(hermit)* *(held)*
-- **#984**: Remove the unused raw pdk-deck LVS route and pmap shim from layout/drclvs.py *(hermit)* *(held)*
-- **#992**: Use the archived loop-gain tables as the regression oracle and delete both legacy renderers *(hermit)* *(held)*
+- **#984**: Remove the unused raw pdk-deck LVS route and pmap shim from layout/drclvs.py *(hermit)*
 
 ## Epics
 
@@ -95,12 +96,12 @@ _None._
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 5 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 6 |
 | Held, no other bucket | 11 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 17 |
-| Architect / Hermit proposals | 4 |
+| Curated | 19 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
