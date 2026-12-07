@@ -26,7 +26,7 @@ def stale_fixture(item_id: int, member_status: str = "stale",
                   reason: str = "stale_evidence") -> dict:
     """A fresh-run copy with item_id refused for stale anchored evidence.
 
-    Mirrors what klt signoff emits at the pinned KLT_REV: status unmet,
+    Mirrors what klt signoff emits at the pinned KLT_GRADE_VERSION: status unmet,
     citation None, and the stale member list under
     detail.artifact_binding.members (issue #623's curation).
     """

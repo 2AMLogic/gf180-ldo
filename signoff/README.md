@@ -76,9 +76,9 @@ latter two are delegated to the package/integration spec by the ratified row
 itself. `klt signoff` grades the row `met` off the one tagged measurement, so
 the `met` above must not be read as corner evidence for those clauses.
 `check.sh` grades `--manifest`
-against a klayout-tools git revision (`KLT_REV`) because the declared-gap fix
-(klayout-tools#4190) is in no PyPI release yet (newest 0.8.0, checked
-2026-11-04); the attest steps stay on the `KLT_VERSION` release.
+against the klayout-tools release `KLT_GRADE_VERSION` pins (0.9.0, the first
+PyPI release carrying the declared-gap fix, klayout-tools#4190); the attest
+steps stay on the `KLT_VERSION` release.
 
 ## Running it
 
@@ -295,9 +295,9 @@ the item needs the same spec run on `ldo_core` (extending
 `layout/erc/gen_spec.py`, not a new spec) plus item 4's LVS report pairing
 every declared supply in `net_correspondence` — both owned by #524, parked
 on #288. The spec's `ties[].through` also needs a klayout-tools build
-newer than `check.sh`'s `KLT_REV` grading pin (which predates the key and
-rejects the spec); the klt versions the committed reports cite all carry
-it, in their `provenance.klt_version`.
+newer than `check.sh`'s `KLT_GRADE_VERSION` grading pin (which predates the
+key and rejects the spec); the klt versions the committed reports cite all
+carry it, in their `provenance.klt_version`.
 
 ### Disclosures the claimant owes, not the grader
 

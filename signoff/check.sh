@@ -28,18 +28,20 @@
 #    attested evidence (a hygiene file an envelope covers changed) is reported
 #    as a re-attest case, not as a reason to regenerate the record.
 #
-# Why klt is pinned (grade: git revision KLT_REV; attest: PyPI KLT_VERSION)
+# Why klt is pinned (grade: PyPI KLT_GRADE_VERSION; attest: PyPI KLT_VERSION)
 # ----------------------------------------
 # `klt signoff` parses the item list out of klayout-tools' own
 # docs/design-evidence-tiers.md, so the tool version decides which checklist
 # this block is graded against, and an unpinned install would make the
-# committed record irreproducible. KLT_VERSION below is that pin. 0.8.0 is the
-# first PyPI release carrying both T1 item 11 ("Power delivery (structural)",
-# klayout-tools#2025) and `klt signoff --attest/--inventory` (klayout-tools
-# #2844), which produces the item 1/9/10 envelopes (issue #448) and which CI
-# re-runs with --check. It is pinned as `==` on PyPI rather than a git
-# revision: a git build reports a dev version and fails `==` checks
-# (klayout-tools#2823). Bumping it is a real change to the yardstick: expect
+# committed record irreproducible. KLT_GRADE_VERSION below is that pin, so
+# the verdict of record names a release build. KLT_VERSION is the release the
+# attest/inventory steps use: 0.8.0 is the first PyPI release carrying both
+# T1 item 11 ("Power delivery (structural)", klayout-tools#2025) and `klt
+# signoff --attest/--inventory` (klayout-tools #2844), which produces the
+# item 1/9/10 envelopes (issue #448) and which CI re-runs with --check. Both
+# are pinned as `==` releases on PyPI rather than git revisions: a git build
+# reports a dev version and fails `==` checks (klayout-tools#2823). Bumping
+# either is a real change to the yardstick: expect
 # signoff/records/t1-tier-report.json to move in the same commit, and re-read
 # signoff/README.md's item notes against any item the bump adds or rewords.
 set -euo pipefail
@@ -47,20 +49,15 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-# klayout-tools release this block is graded against. See the header above
-# before changing it.
+# klayout-tools releases this block is graded and attested against. See the
+# header above before changing either.
+# KLT_GRADE_VERSION: the release `klt signoff --manifest` grades against;
+# 0.9.0 is the first PyPI release carrying the item 5 `spec_rows` gap
+# declarations, klayout-tools#4190 (commit a2804ab9).
+KLT_GRADE_VERSION="0.9.0"
 # KLT_VERSION stays the release the CI attest/inventory steps and signoff/README.md
-# use (`uvx --from klayout-tools==$KLT_VERSION`); only the --manifest grade below
-# uses KLT_SPEC.
+# use (`uvx --from klayout-tools==$KLT_VERSION`).
 KLT_VERSION="0.8.0"
-# Item 5 `spec_rows` gap declarations (klayout-tools#4190) are on klayout-tools
-# main only; no PyPI release newer than 0.8.0 exists (checked 2026-11-04). Until
-# one does, grade against this git revision (>= ee64e606, the #4190 fix). A git
-# build reports a dev version and fails `==` checks (klayout-tools#2823), but
-# `klt signoff --manifest` does not make one. Swap back to
-# "klayout-tools==<release>" as soon as a release carries the fix.
-KLT_REV="a2804ab992639612e5fceb84cee6bad5fb917b1f"
-KLT_SPEC="git+https://github.com/2AMLogic/klayout-tools@${KLT_REV}"
 
 MANIFEST="signoff/block-manifest.json"
 RECORD="signoff/records/t1-tier-report.json"
@@ -168,7 +165,7 @@ FRESH="$(mktemp)"
 trap 'rm -f "$FRESH"' EXIT
 
 set +e
-uvx --from "$KLT_SPEC" klt signoff --manifest "$MANIFEST" --format json >"$FRESH"
+uvx --from "klayout-tools==${KLT_GRADE_VERSION}" klt signoff --manifest "$MANIFEST" --format json >"$FRESH"
 rc=$?
 set -e
 
