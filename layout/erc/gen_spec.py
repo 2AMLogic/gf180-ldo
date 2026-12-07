@@ -45,7 +45,7 @@ and ``layout/floorplan.md`` §5, per #785's curation):
 ``ties[].through`` (the contact-qualified tap connection) needs a
 klayout-tools build carrying that key (present on main / klt
 ``0.9.3.dev3808+g1ad4a837f657``; the ``signoff/check.sh`` grading pin
-``a2804ab`` predates it and *rejects* this spec -- run this flow with the
+``0.9.0`` predates it and *rejects* this spec -- run this flow with the
 klt the records cite, not the signoff pin).
 """
 
