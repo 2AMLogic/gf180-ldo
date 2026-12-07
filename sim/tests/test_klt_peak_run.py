@@ -59,9 +59,9 @@ class PeakDriverRouting(drt.RoutingContract, unittest.TestCase):
                                          "_status": "pass", "_diagnostics": ""}}
         return out
 
-    def _main(self, argv, preflight):
+    def _main(self, argv, preflight, run_ab=None):
         real = kpr.run_ab
-        kpr.run_ab = self._run_ab
+        kpr.run_ab = run_ab or self._run_ab
         self.addCleanup(lambda: setattr(kpr, "run_ab", real))
         with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr):
             return kpr.main(argv, preflight=preflight)
@@ -136,6 +136,33 @@ class PeakDriverRouting(drt.RoutingContract, unittest.TestCase):
         self.assertIn("does not match", str(cm.exception))
         self.assertEqual(path.read_text(), stale,
                          "a summary.csv of mixed schemas was written")
+
+    def test_summary_header_keeps_the_drivers_field_order_across_parts(self):
+        # This driver's schema is fixed, so its summary header is its own field
+        # order -- never the shared writer's sorted default (#1029).
+        for part in ("main", "extra"):
+            rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main",
+                             "--part", part], lambda repo: None)
+            self.assertEqual(rc, 0)
+        with open(self._staged() / "summary.csv", newline="") as f:
+            fields = list(csv.DictReader(f).fieldnames or [])
+        self.assertEqual(fields, ["dut", "corner", "cout", "esr", "rload", "icap_peak_ma",
+                                  "t_icap_peak_us", "isup_peak_ma", "dvout_max_vpms",
+                                  "status", "diagnostics"])
+
+    def test_a_part_with_no_rows_leaves_the_staged_summary_as_is(self):
+        # A part whose runs produced nothing brings no fields: the staged
+        # header and rows survive verbatim (#1029).
+        rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main",
+                         "--part", "main"], lambda repo: None)
+        self.assertEqual(rc, 0)
+        path = self._staged() / "summary.csv"
+        before = path.read_bytes()
+        rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main",
+                         "--part", "extra"], lambda repo: None,
+                        run_ab=lambda *a, **kw: {"new": {}, "baseline": {}})
+        self.assertEqual(rc, 0)
+        self.assertEqual(path.read_bytes(), before)
 
 
 if __name__ == "__main__":

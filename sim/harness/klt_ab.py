@@ -51,7 +51,8 @@ def driver_args(params: dict[str, str]) -> str:
 
 
 def write_summary_csv(rows: list[dict], path: Path, keys: list[str] | None = None,
-                      merge_key: tuple[str, ...] | None = None) -> None:
+                      merge_key: tuple[str, ...] | None = None, *,
+                      strict_header: bool = False) -> None:
     """Write ``rows`` to ``path``; default columns are the sorted union, ``dut`` and ``corner`` first.
 
     With ``merge_key`` (the tuple of columns identifying a row), rows already
@@ -64,6 +65,12 @@ def write_summary_csv(rows: list[dict], path: Path, keys: list[str] | None = Non
     as strings, so a non-``str`` cell (or a row missing the column, reading
     as ``None``) can never match and would silently duplicate the row --
     that is refused loudly instead (issue #710).
+
+    ``strict_header`` turns the union off for a driver whose schema is fixed:
+    a nonempty staged header that differs from ``keys``, order included, means
+    the staged record follows a different row schema, so the merge is refused
+    and ``path`` left as found; on a match the header stays ``keys``, or the
+    staged header when this run produced no ``keys`` (issue #1029).
     """
     if keys is None:
         keys = sorted({k for r in rows for k in r}, key=lambda k: (k not in ("dut", "corner"), k))
@@ -72,6 +79,10 @@ def write_summary_csv(rows: list[dict], path: Path, keys: list[str] | None = Non
             reader = csv.DictReader(f)
             old_fields = list(reader.fieldnames or [])
             old_rows = list(reader)
+        if strict_header and keys and old_fields and list(keys) != old_fields:
+            raise SystemExit(f"{path}: existing header {old_fields} does not match "
+                             f"this run's fields {list(keys)} -- refusing to write a "
+                             "summary.csv of mixed schemas")
         for r in rows:
             for k in merge_key:
                 v = r.get(k)
@@ -83,7 +94,10 @@ def write_summary_csv(rows: list[dict], path: Path, keys: list[str] | None = Non
                         "and would silently duplicate the row")
         produced = {tuple(r.get(k) for k in merge_key) for r in rows}
         rows = [r for r in old_rows if tuple(r.get(k) for k in merge_key) not in produced] + rows
-        keys = list(dict.fromkeys(list(keys) + old_fields))
+        if strict_header:
+            keys = keys or old_fields
+        else:
+            keys = list(dict.fromkeys(list(keys) + old_fields))
     with open(path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=keys)
         w.writeheader()
