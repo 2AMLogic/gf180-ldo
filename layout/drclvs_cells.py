@@ -23,7 +23,6 @@ __all__ = [
     "PASS_ARRAY_DIR",
     "DIVIDER_DIR",
     "SIM_NETLIST_DIR",
-    "LVS_ROUTES",
     "CellSpec",
     "TESTCELL_SPEC",
     "PASSIVES_SPEC",
@@ -43,15 +42,6 @@ DIVIDER_DIR = LAYOUT_DIR / "divider"
 # overwrite one of them with the LVS-form export -- a corruption nothing
 # re-checks until a sim run breaks. CellSpec.__post_init__ refuses it.
 SIM_NETLIST_DIR = REPO_ROOT / "design" / "netlist"
-
-
-#: The two routes stage 5 (and the negative controls) can take (issue #784):
-#: "klt" drives the curated gf180mcu deck through `klt lvs` (engine
-#: "klayout", JSON report, committed under layout/lvs/reports/); "pdk-deck"
-#: keeps the raw `klayout -b -r` invocation of the PDK's own gf180mcu.lvs
-#: runset. A cell stays on the raw route only for a named klt gap (see
-#: CellSpec.lvs_route).
-LVS_ROUTES = ("klt", "pdk-deck")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -92,8 +82,8 @@ class CellSpec:
     # LVS run, turns "this control does nothing here" into a hard error).
     controls: tuple[Control, ...]
     # The schematic's bulk/substrate port NAME. Not an LVS deck switch: the
-    # pinned deck dereferences no lvs_sub global (see lvs_switches, issue
-    # #691) and names the substrate itself instead --
+    # pinned deck dereferences no lvs_sub global (issue #691) and names the
+    # substrate itself instead --
     # rule_decks/substrate_connections.lvs hardcodes
     # `connect_global(..., 'SUB')`. This field is only the port name the
     # schematic netlist carries; whether the deck should ever take the
@@ -106,16 +96,6 @@ class CellSpec:
     # from ppolyf_u_3k units is unextractable -- and mismatches -- under the
     # default. Not a free choice: it is which flavour the cell is drawn in.
     poly_res: str = "1k"
-    # Whether the LVS deck may collapse series/parallel device chains before
-    # comparing. Despite the name, this is not an extracted-side-only choice:
-    # the pinned runset has ONE switch for it -- $simplify -- and it gates
-    # BOTH sides, `netlist.simplify` and `schematic.simplify`
-    # (gf180mcu.lvs:427-428), so a True here lets chains fold on the
-    # schematic side too. Harmless for a cell whose devices cannot be
-    # combined; for a unit-resistor string it erases the very structure the
-    # layout exists to prove, so such a cell sets this False. run_lvs()
-    # maps this onto $simplify -- there is no extracted-only switch to set.
-    simplify_extracted: bool = True
     # One-line human description, quoted verbatim in --record's run record.
     description: str = ""
     # What a passing run of THIS cell does not establish, quoted verbatim in
@@ -143,11 +123,6 @@ class CellSpec:
     # GDS (and the reports pinning it) is a deliberate act, not a side
     # effect of running the flow.
     gds_path: Path | None = None
-    # Which LVS route stage 5 (and the negative controls) take for this cell:
-    # "klt" runs `klt lvs` on the curated gf180mcu deck; "pdk-deck" keeps the
-    # raw `klayout -b -r` invocation of the PDK's own gf180mcu.lvs runset.
-    # A cell stays on the raw route only for a named klt gap.
-    lvs_route: str = "klt"
     # Per-device-class parameters the `klt lvs` compare is scoped to for
     # this cell (request ``options.compare_parameters``). KLayout declares a
     # resistor class's L/W/A/P *secondary*, so by default NONE of them take
@@ -169,8 +144,7 @@ class CellSpec:
     # controls still proving the folded compare is live (the width control
     # still mismatches: the folded layout side holds the drawn total). A unit
     # string cell (divider) keeps this False: folding its series chain would
-    # erase exactly the structure the layout exists to prove (the same
-    # reason simplify_extracted is False there).
+    # erase exactly the structure the layout exists to prove.
     lvs_combine_devices: bool = False
     # Request ``layout.join_same_named_nets``: KLayout's implicit join of
     # same-named label shapes before extraction -- the `klt lvs` counterpart
@@ -191,11 +165,6 @@ class CellSpec:
     erc: ErcSpec | None = None
 
     def __post_init__(self) -> None:
-        if self.lvs_route not in LVS_ROUTES:
-            raise ValueError(
-                f"CellSpec({self.key!r}).lvs_route is {self.lvs_route!r}; "
-                f"expected one of {sorted(LVS_ROUTES)}"
-            )
         # Structural guard, not a convention: a CellSpec that would clobber a
         # simulation netlist cannot be constructed at all, so the mistake is
         # an import-time crash with a name attached rather than a silently
@@ -268,9 +237,8 @@ PASSIVES_SPEC = CellSpec(
     # The 2-finger nfet extracts as two unit devices against one nf=2
     # reference card; fold them as pass_array does.
     lvs_combine_devices=True,
-    # Geometry compare for the H-poly resistor class (the LVS-deck analogue
-    # of divider's entry; the raw route compares W/L via the deck's own
-    # BResistor class).
+    # Geometry compare for the H-poly resistor class and the MIM cap (the
+    # counterpart of divider's entry).
     lvs_compare_parameters={
         "ppolyf_u_1k": ("L", "W"),
         MIMCAP_CURATED_OPTION: ("A", "P"),
@@ -328,7 +296,6 @@ DIVIDER_SPEC = CellSpec(
     controls=PASSIVE_CONTROLS,
     substrate_net="VSS",
     poly_res="3k",
-    simplify_extracted=False,
     gds_path=DIVIDER_DIR / "fb_divider.gds",
     # KLayout declares a resistor class's L/W/A/P parameters *secondary*, so
     # none of them take part in a default klt compare and the geometry

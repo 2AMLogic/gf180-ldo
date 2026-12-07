@@ -66,9 +66,8 @@ A run takes about a minute and prints one line per stage:
 ```
 
 Exit status is 0 only if every stage passed. On failure the run directory
-(`layout/.work/<record-id>/`, gitignored) is kept, with the raw KLayout logs,
-the `.lyrdb` DRC report, the `.lvsdb` LVS database and the extracted netlist in
-it.
+(`layout/.work/<record-id>/`, gitignored) is kept, with the stage logs, the
+freshly built GDS and the scratch klt request/report documents in it.
 
 ## What is here
 
@@ -150,7 +149,7 @@ tells you which are missing.
 
 | Tool | Why | How |
 | --- | --- | --- |
-| `klayout` (≥ 0.28) | the DRC/LVS engine — runs the PDK's own decks via `klayout -b -r` | `apt-get install klayout`, or a build from [klayout.de](https://www.klayout.de) |
+| `klayout` (≥ 0.28) | runs the GDS generators (`klayout -b -r`) and, under `klt drc --engine klayout`, the PDK's own DRC deck | `apt-get install klayout`, or a build from [klayout.de](https://www.klayout.de) |
 | `klt` | [klayout-tools](https://github.com/2AMLogic/klayout-tools): headless, JSON-contracted DRC | `uv tool install klayout-tools==0.8.0` (or `pipx install klayout-tools==0.8.0`) |
 | `xschem` **≥ 3.4.6** | exports the LVS reference netlist from the schematic | build from source — see [`docs/environment-setup.md`](../docs/environment-setup.md) |
 | gf180mcu PDK | rule decks, LVS deck, PCells | `ciel enable --pdk-family gf180mcu -l gf180mcu_fd_pr f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` (ciel 2.6.1) — same install `sim/` uses |
@@ -165,41 +164,6 @@ tells you which are missing.
 The PDK is found by `sim/harness/pdk.py` — the same resolver the simulation
 harness uses, so there is one implementation of "where is gf180mcu" in the repo
 and `python3 sim/run_corners.py --check-env` diagnoses a missing PDK for both.
-
-### A fifth tool you do *not* have to install: `pmap`
-
-The gf180mcu DRC and LVS decks install a Ruby `Logger` formatter that shells out
-to `pmap(1)` on **every** log line, to print the run's memory usage:
-
-```ruby
-"#{datetime}: Memory Usage (" + `pmap #{Process.pid} | tail -1`[10, 40].strip + ") : #{msg}"
-```
-
-`pmap` is procps — Linux-only, and absent from macOS and from many minimal
-Linux containers. On such a host the backtick yields `""`, `""[10, 40]` is
-`nil`, and `nil.strip` raises, so the deck dies on its **first** `logger.info`,
-before running a single rule. It fails as
-
-```
-sh: pmap: command not found
-ERROR: In .../gf180mcu.lvs: undefined method 'strip' for nil
-```
-
-(The PDK's **LVS** deck shells out to `pmap`; the pinned revision's DRC deck
-does not — it reads memory through KLayout's own API — so this failure, when
-it fires, is stage 5 onwards.)
-
-which reads like a broken deck rather than a missing utility, and takes stages
-4–7 — i.e. every DRC number and every LVS verdict this repo is willing to
-quote — with it.
-
-`drclvs.py` therefore writes a small `pmap` stand-in into the run directory and
-puts it on `PATH` **for the deck subprocesses only** when the host has no real
-one. It reports the process's actual resident size via `ps(1)`, in the column
-layout the formatter slices, so the logged number is true rather than invented.
-Which of the two ran is recorded: the stage-4 line prints `pmap shimmed`, and
-every `--record` run carries a `pmap` row reading `host` or `shimmed`, so a
-record never implies a stock toolchain when a stage ran against a substitute.
 
 ## The test cell
 
@@ -346,20 +310,17 @@ than of this design:
   the high-sheet flavours in a `case POLY_RES`, so exactly one of `1k`/`2k`/
   `3k` is extracted per run. A `ppolyf_u_3k` cell run under the default `1k`
   extracts *nothing* and mismatches. It is a `CellSpec` field for that reason.
-- **The deck no longer derives anything: every compare-affecting option is
-  its own `-rd` switch, all defaulting false.** The pinned `gf180mcu.lvs`
-  reads `SIMPLIFY` from `$simplify` alone, and it gates *both* sides
-  (`netlist.simplify` and `schematic.simplify`). Left unset it is false, and
-  `netlist.simplify` is what collapses series/parallel chains in the
-  extracted netlist: on it would fold the 18 drawn units into two lumped
+- **The compare must not fold the string before comparing.** `klt lvs` leaves
+  `options.combine_devices` false by default: every drawn device is compared
+  as drawn. Switched on, it calls `Netlist.combine_devices()` on *both*
+  netlists first, merging the series/parallel devices a device class
+  recognises as combinable — which would fold the 18 drawn units into lumped
   resistors, so the compare could no longer tell an 18-unit string from one
   long strip — precisely the property DR-0003 asks the divider to have.
-  `run_lvs()` therefore passes `simplify` explicitly from
-  `CellSpec.simplify_extracted` (`false` for this cell), and passes
-  `implicit_connect=true` unconditionally — the deck's
-  `connect_implicit('*')` is what joins the straps a cell like
-  `drclvs_passives` deliberately does not draw in metal. The divider's LVS
-  `MATCH` is a device-by-device compare of all twenty strips.
+  `build_klt_lvs_request()` therefore carries `CellSpec.lvs_combine_devices`
+  (`false` for this cell) on `options.combine_devices`; `pass_array` sets it
+  true because its reference expresses the array as one `nf=40` card. The
+  divider's LVS `MATCH` is a device-by-device compare of all twenty strips.
 - **The resistor PCell's own substrate tie had to go.** It draws a p-tap
   column 0.71 µm to the left of *each* strip, which leaves room for exactly
   one Metal1 track in the left routing channel. `gen_gds.py` removes the
@@ -503,38 +464,34 @@ cuts) needs a klayout-tools build carrying that key -- the klt the records
 cite has it; `signoff/check.sh`'s older grading pin does not, and rejects
 the spec.
 
-**6. LVS.** Routed per cell since issue #784 (`CellSpec.lvs_route`):
-
-- **`klt` (the default)** — `klt lvs` on the curated gf180mcu deck (engine
-  `klayout`), layout against the committed reference netlist. The request
-  document is committed beside its report
-  (`layout/lvs/reports/<cell>/<record-id>.lvs-request.json`), carrying the
-  raw route's knobs on their klt counterparts: `deck_options`
-  (`poly_res` per cell, the MIM flavour in the curated deck's own class
-  spelling, `metal_top` for the installed variant), the
-  `reference.form: "subckt-call"` + `reference.deck: gf180mcu` conversion for
-  references whose device cards name PDK model tokens, and the per-cell
-  `options` (`compare_parameters` scopes a resistor class's `L`/`W` back
-  into the compare — KLayout declares them *secondary*, so without this the
-  geometry controls would match — and `combine_devices` folds pass_array's
-  40 drawn parallel units onto its one `nf=40` reference card). A `--record`
-  run commits the report (`<record-id>.lvs.json`); its
-  `provenance.input.content_hash` pins the committed GDS bytes, and
-  `klt lvs --check <report>` re-verifies it.
-- **`pdk-deck` (raw `klayout -b -r`, the pre-#784 path)** — no cell uses it
-  now. `passives` moved to `klt` with `layout.join_same_named_nets`
-  ([klayout-tools#7030](https://github.com/2AMLogic/klayout-tools/issues/7030))
-  and the PDK's `cap_mim_2f0fF` spelling
-  ([#7031](https://github.com/2AMLogic/klayout-tools/issues/7031)); the route
-  stays available for a future named klt gap.
-  The deck reports its own verdict in its log and exits 0 either way, so the
-  log is the contract; `drclvs.py` demands exactly one of the two verdict
-  strings, so a deck that fell over before comparing is an error rather than
-  a silent pass.
+**6. LVS.** `klt lvs` on the curated gf180mcu deck (engine `klayout`) — the
+flow's only LVS route since issue #984 retired the raw `klayout -b -r`
+invocation of the PDK's own runset, which no registered cell used — layout
+against the committed reference netlist. The request document is committed
+beside its report (`layout/lvs/reports/<cell>/<record-id>.lvs-request.json`),
+carrying three per-cell knobs: `deck_options` (`poly_res` per cell, the MIM
+flavour in the curated deck's own class spelling, `metal_top` for the
+installed variant); the `reference.form: "subckt-call"` +
+`reference.deck: gf180mcu` conversion for references whose device cards name
+PDK model tokens; and the per-cell `options` — `compare_parameters` scopes a
+resistor class's `L`/`W` back into the compare (KLayout declares them
+*secondary*, so without this the geometry controls would match) and
+`combine_devices` folds pass_array's 40 drawn parallel units onto its one
+`nf=40` reference card. `passives` additionally sets
+`layout.join_same_named_nets`, the `klt lvs` counterpart of the PDK runset's
+`connect_implicit('*')`
+([klayout-tools#7030](https://github.com/2AMLogic/klayout-tools/issues/7030)):
+its two `S` straps and two `G` labels are meant to be one net each and are
+joined by name, not by strapping metal. A `--record` run commits the report
+(`<record-id>.lvs.json`); its `provenance.input.content_hash` pins the
+committed GDS bytes, and `klt lvs --check <report>` re-verifies it. Should a
+future cell hit a named `klt lvs` gap, the raw invocation is recoverable from
+Git history (`6a4f17ba`) and gets validated for that cell before anything is
+re-wired.
 
 **7 onwards. Negative controls.** The same compare, once more per control,
 against deliberately corrupted copies of the netlist — through the **same
-route stage 6 took for that cell**. Every one **must** mismatch:
+`klt lvs` request shape stage 6 used**. Every one **must** mismatch:
 
 | Control | Mutation | Registered when | What it would mean if it matched |
 | --- | --- | --- | --- |
@@ -659,10 +616,10 @@ the tool versions, the PDK variant and open_pdks hash, both DRC results with
 their rule-category counts and coverage quotes, the LVS verdict, every control
 verdict, and the committed-artifact list.
 
-The run directory itself (`layout/.work/`) is scratch and gitignored — the
-`.lyrdb` / `.lvsdb` databases are large, machine-specific and regenerable. The
-record is the evidence — and, since issue #784, so are the klt reports and the
-GDS they pin:
+The run directory itself (`layout/.work/`) is scratch and gitignored — its
+stage logs, GDS and scratch request/report documents are machine-specific and
+regenerable. The record is the evidence — and, since issue #784, so are the klt
+reports and the GDS they pin:
 
 - **The GDS.** The three design cells commit their generated GDS at
   `layout/<cell>/<cell>.gds`. Every later stage runs against the *committed*
@@ -673,7 +630,7 @@ GDS they pin:
   effect of running the flow.
 - **The klt reports.** `--record` also commits the curated and native-deck
   DRC reports (`layout/drc/reports/<cell>/<record-id>.drc{,-klayout}.json`)
-  and, on the `klt` LVS route, the request + report pair
+  and the LVS request + report pair
   (`layout/lvs/reports/<cell>/<record-id>.lvs-request.json` /
   `.lvs.json`), each named by the same record id as the run record it
   accompanies. Append-only like records; `klt drc --check` /
@@ -705,8 +662,11 @@ generically against [klayout-tools](https://github.com/2AMLogic/klayout-tools):
   --engine klayout` runs a PDK's **driver script** as-is, so the driver's host
   assumptions become klt's; a missing host utility aborts the deck before any
   rule runs, and the surfaced error blames the deck. This is the generic form
-  of the `pmap` problem above. Asks for either deck composition from the rule
-  tables alone, or a preflight that names the missing utility.
+  of a host-utility dependency the raw deck invocations had here: the gf180mcu
+  LVS deck's logger shells out to `pmap(1)` on every line and dies on a host
+  without procps, which is why the since-retired raw LVS route (issue #984)
+  shipped a `ps(1)`-backed `pmap` stand-in. Asks for either deck composition
+  from the rule tables alone, or a preflight that names the missing utility.
 
 `klt` has since grown both of the verbs this section's older entries wanted:
 `klt drc --engine klayout` (PDK-native DRC-DSL decks, #173) and `klt extract` /
@@ -714,10 +674,13 @@ generically against [klayout-tools](https://github.com/2AMLogic/klayout-tools):
 which is newer than stages 4 and 5 here. **Collapsing those two stages into
 `klt` calls was real, available work, but not a free swap** — and it is done
 (#784): stage 4 drives the PDK deck through `klt drc --engine klayout` with
-the declared rule-category set asserted, stage 5 routes per cell (`klt lvs`
-for all three cells), and the negative controls run through the
-same route as their stage 5; the retired raw DRC invocation was removed
-once all three cells' records showed it agreeing with the klt route.
-`passives` was the last cell on the raw LVS path; it moved once
+the declared rule-category set asserted, stage 5 runs `klt lvs` for every
+cell, and the negative controls run through the same request shape as their
+stage 5; the retired raw DRC invocation was removed once all three cells'
+records showed it agreeing with the klt route. `passives` was the last cell
+on the raw LVS path; it moved once
 [#7030](https://github.com/2AMLogic/klayout-tools/issues/7030) and
-[#7031](https://github.com/2AMLogic/klayout-tools/issues/7031) landed.
+[#7031](https://github.com/2AMLogic/klayout-tools/issues/7031) landed, and
+the raw LVS route itself was then removed with its `pmap` stand-in (#984):
+no registered cell selected it, and `6a4f17ba` preserves the raw invocation
+if a one-off probe is ever wanted.
