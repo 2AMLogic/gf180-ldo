@@ -524,22 +524,14 @@ netlist snapshot, graded with `report.evaluate_checks`, and writes the
 old-vs-new table against the newest earlier record (a *Reading* is written by
 hand).
 
-| bench | driver | latest record at `f6eeac7` (batch) | verdict |
-|---|---|---|---|
-| `dropout-vs-load` | `testbench/klt_run.py` | `20261021-031411-06b3540` | PASS, 27/27 (#472) |
-| `line-regulation` | `testbench/klt_run.py` | `20261021-032652-06b3540` | FAIL, 26/27 (`ff_125c_3.30v`, DR-0039, #302) |
-| `load-regulation` | `testbench/klt_run.py` | `20261021-031815-06b3540` | PASS, 81/81 (#472) |
-| `amp-openloop` | `testbench/klt_run.py` | `20261021-023703-7d3b2a0` | PASS, 81/81 |
-| `psrr-dc` | `testbench/klt_run.py` | `20261021-023703-7d3b2a0` | PASS, 81/81 |
-| `psrr-vs-freq` | `testbench/klt_run.py` | `20261021-023703-7d3b2a0` | FAIL, 42/45 (DR-0031, #302) |
-| `psrr-vs-freq-50ma` | `testbench/klt_run.py` | `20261021-034534-0165a0b` | FAIL, 42/45 (DR-0031, #302; `ss_-40c_2.97v` physical since the supply-gated sink, #478) |
-| `load-transient` | `testbench/klt_run.py` | `20261021-pdk-f6eeac7-tran` | FAIL, 73/81 (peak excursion; the DR-0037 DUT, not the pin, #483) |
-| `startup` | `testbench/klt_run.py` | `20261021-pdk-f6eeac7-startup` | PASS, 81/81 (41 points carry a `Dynamic gmin stepping failed` warning) |
-| `mc-output-accuracy` | `testbench/klt_run.py` | `20261021-pdk-f6eeac7-mc` | FAIL, 0/45 (`divider_exact_uv`; the DR-0037 DUT, not the pin, #484) |
+Each `tb.json` bench's latest record id, verdict and freshness is in
+`sim/CHARACTERIZATION.md`, which `sim/build_characterization_report.py`
+generates and CI regenerates and diffs on every build.
 
-For these three, running the same request on the image's `c6d73a3` and on the
-staged `f6eeac7` gave a byte-identical `summary.csv`: the PDK revision alone
-moved no number. The first re-qualification's failures reproduced in a
+For the three sweeps #472 changed (`dropout-vs-load`, `line-regulation` and
+`load-regulation`), running the same request on the image's `c6d73a3` and on
+the staged `f6eeac7` gave a byte-identical `summary.csv`: the PDK revision
+alone moved no number. The first re-qualification's failures reproduced in a
 single-corner local run; #472 traced them to the sweep path landing on a second
 DC root (pass device off) and changed the three sweeps (dropout Vin rising;
 load current in 7 mA steps, Vsup outer in `line-regulation`) without moving a
