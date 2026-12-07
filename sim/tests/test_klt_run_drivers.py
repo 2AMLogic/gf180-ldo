@@ -269,7 +269,8 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
 class WriteSummaryCsvMerge(unittest.TestCase):
     """The opt-in merge in ``harness.klt_ab.write_summary_csv`` (#704): rows
     keyed by ``merge_key`` replace their old row, headers union across
-    invocations, a cell a row lacks is blank."""
+    invocations, a cell a row lacks is blank. ``strict_header`` (#1029) lets a
+    fixed-schema driver opt out of the union."""
 
     def _write(self, rows, path):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -336,6 +337,59 @@ class WriteSummaryCsvMerge(unittest.TestCase):
             with open(path, newline="") as f:
                 rows = list(csv.DictReader(f))
         self.assertEqual([r["corner"] for r in rows], ["c2"], "no merge_key: clobber as before")
+
+    def _write_strict(self, rows, path, keys):
+        with contextlib.redirect_stdout(io.StringIO()):
+            write_summary_csv(rows, path, keys, merge_key=("dut", "corner"), strict_header=True)
+
+    def test_strict_header_refuses_a_differing_staged_header_and_leaves_it(self):
+        # A fixed-schema driver (the soft-start peak driver, #687/#1029) opts
+        # out of the union: a staged header that differs from this run's keys --
+        # another column set, or the same columns in another order -- means the
+        # staged record follows a different row schema. Refuse, and leave the
+        # staged CSV exactly as found.
+        fields = ["dut", "corner", "icap_peak_ma"]
+        rows = [{"dut": "new", "corner": "c1", "icap_peak_ma": "2.0"}]
+        for stale in ("dut,corner,cap\nold,tt,1u\n",                 # another column set
+                      "corner,dut,icap_peak_ma\nnew,c1,1.0\n"):      # another column order
+            with self.subTest(stale=stale), tempfile.TemporaryDirectory() as td:
+                path = Path(td) / "summary.csv"
+                path.write_text(stale)
+                with self.assertRaises(SystemExit) as cm:
+                    self._write_strict(rows, path, fields)
+                self.assertIn("does not match", str(cm.exception))
+                self.assertEqual(path.read_text(), stale, "a refused merge modified the staged CSV")
+
+    def test_strict_header_merges_in_this_runs_order_without_a_union(self):
+        # On an exact match the strict path merges like the union path does --
+        # unmatched staged rows stay ahead of the incoming ones, a re-run
+        # replaces its own row -- but the header stays this run's order rather
+        # than a sorted or extended union.
+        fields = ["dut", "icap_peak_ma", "corner"]  # deliberately unsorted
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "summary.csv"
+            self._write_strict([{"dut": "new", "corner": "c1", "icap_peak_ma": "1.0"}], path, fields)
+            self._write_strict([{"dut": "new", "corner": "c2", "icap_peak_ma": "2.0"}], path, fields)
+            self._write_strict([{"dut": "new", "corner": "c1", "icap_peak_ma": "3.0"}], path, fields)
+            with open(path, newline="") as f:
+                reader = csv.DictReader(f)
+                self.assertEqual(list(reader.fieldnames or []), fields)
+                rows = list(reader)
+        self.assertEqual([(r["corner"], r["icap_peak_ma"]) for r in rows], [("c2", "2.0"), ("c1", "3.0")])
+
+    def test_strict_header_with_no_incoming_keys_keeps_the_staged_header(self):
+        # A part whose run produced no rows brings no keys: the staged header
+        # and its rows survive verbatim rather than being replaced by none.
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "summary.csv"
+            self._write_strict([{"dut": "new", "corner": "c1", "icap_peak_ma": "1.0"}], path,
+                               ["dut", "icap_peak_ma", "corner"])
+            self._write_strict([], path, [])
+            with open(path, newline="") as f:
+                reader = csv.DictReader(f)
+                self.assertEqual(list(reader.fieldnames or []), ["dut", "icap_peak_ma", "corner"])
+                rows = list(reader)
+        self.assertEqual([(r["corner"], r["icap_peak_ma"]) for r in rows], [("c1", "1.0")])
 
 
 if __name__ == "__main__":
