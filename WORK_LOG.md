@@ -11,6 +11,22 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-07
 
+- **PR #1028**: refactor(sim): parse tb.analyses in measurements() via _split_states
+- **PR #1032**: refactor: drop category_names from the native DRC result contract
+- **PR #1036**: docs(sim): trim duplicated history from the two PSRR Claim fields
+- **PR #1035**: docs: drop "schematic entry not landed" and pre-DR-0041 output prose
+- **PR #1030**: docs: retire the status mirror from ROADMAP.md
+- **PR #1025**: refactor: remove unread CellSpec.substrate_net field
+- **Issue #1024** (closed): Collapse tb_adapter analyses parsing into _split_states()
+- **Issue #1031** (closed): Drop the unused category_names result from native DRC
+- **Issue #1033** (closed): Trim duplicated history from the two PSRR Claim fields
+- **Issue #1026** (closed): Remove the stale "schematic entry has not landed (#8)" and pre-DR-0041 output-layout prose from sim/harness/README.md and its two echoes
+- **Issue #1023** (closed): Remove the unread CellSpec.substrate_net field: #691 dropped its only reader
+- **Issue #1022** (closed): Retire the status mirror in docs/ROADMAP.md: it went stale two days after it was written and every Now item is complete
+- **Issue #992** (closed): Use the archived loop-gain tables as the regression oracle and delete both legacy renderers
+- **Issue #984** (closed): Remove the unused raw pdk-deck LVS route and pmap shim from layout/drclvs.py
+- **Issue #983** (closed): Remove the ignored --dut option from the batch record writer
+- **Issue #1019** (closed): Replace signoff/check.sh's git-revision klt grading pin with PyPI klayout-tools==0.9.0: the release that contains it has shipped
 - **PR #1021**: chore(signoff): swap the git grading pin for PyPI klayout-tools 0.9.0
 - **PR #1012**: chore(loom): resync installed Loom to v0.20.101
 - **PR #1018**: refactor: remove the unused raw pdk-deck LVS route and pmap shim
