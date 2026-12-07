@@ -9,6 +9,17 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-07
+
+- **PR #1021**: chore(signoff): swap the git grading pin for PyPI klayout-tools 0.9.0
+- **PR #1012**: chore(loom): resync installed Loom to v0.20.101
+- **PR #1018**: refactor: remove the unused raw pdk-deck LVS route and pmap shim
+
+### 2026-12-06
+
+- **PR #1016**: fix(sim): reject the ignored --dut flag in the record writer
+- **PR #1015**: test(sim): check loop-gain report tables against the archived record
+
 ### 2026-12-05
 
 - **PR #1011**: chore(loom): resync installed Loom to v0.20.92
@@ -613,9 +624,4 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 - **Issue #361** (closed): design/netlist.py --check is unwired and cannot distinguish a stale netlist from a different xschem build (pin: 3.4.7)
 - **Issue #357** (closed): Auditor Capability Request: Python runtime missing on audit host
 - **Issue #352** (closed): Investigate the gmin-stepping 'nonconvergence' diagnostic on the DR-0037 self-biased servo (possible zero-current operating point)
-
-### 2026-10-07
-
-- **PR #354**: sim(soft-start): explain 2x lower startup peak Icap with DR-0037 servo (#351)
-- **PR #350**: design: VREF-forcing V-to-I servo replaces Fbias/Fss_ramp (#320) [partial: single-point verification]
 
