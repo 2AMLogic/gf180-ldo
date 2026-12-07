@@ -1,12 +1,12 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T04:46:12Z (snapshot; compare against live labels)_
+_Generated: 2026-12-07T12:35:32Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#1020**: chore(loom): resync installed Loom to v0.20.101 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -25,8 +25,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#1024**: Collapse tb_adapter analyses parsing into _split_states()
-- **#1026**: Remove the stale "schematic entry has not landed (#8)" and pre-DR-0041 output-layout prose from sim/harness/README.md and its two echoes
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -43,20 +42,22 @@ Issues currently being built (`loom:building`).
 - **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin)
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR
 - **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence
-- **#1023**: Remove the unread CellSpec.substrate_net field: #691 dropped its only reader
+- **#1017**: Remove the hand-maintained per-bench status table from sim/README.md: it duplicates the generated sim/CHARACTERIZATION.md and 2 of 10 rows are stale
+- **#1029**: Reuse the shared CSV merge for soft-start peak runs
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#795**: docs: submit the VREF servo evidence for ratification review *(held)*
-- **#1025**: refactor: remove unread CellSpec.substrate_net field
+- **#1034**: refactor(sim): reuse the shared CSV merge for soft-start peak runs
+- **#1037**: chore(loom): resync installed Loom to v0.20.103
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#1020**: chore(loom): resync installed Loom to v0.20.101 *(held: champion merge-risk hold)*
+_None._
 
 ## Proposed
 
@@ -78,16 +79,11 @@ Issues carrying `loom:curated`.
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR *(curated)*
 - **#786**: T1 item 7 groundwork: `klt pex` schematic-vs-extracted delta on `pass_array` (dropout and on-resistance), ahead of the full post-layout re-run *(curated)* *(held)*
 - **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence *(curated)*
-- **#983**: Remove the ignored --dut option from the batch record writer *(curated)* *(held)*
-- **#992**: Use the archived loop-gain tables as the regression oracle and delete both legacy renderers *(curated)* *(held)*
-- **#1024**: Collapse tb_adapter analyses parsing into _split_states() *(curated)*
+- **#1017**: Remove the hand-maintained per-bench status table from sim/README.md: it duplicates the generated sim/CHARACTERIZATION.md and 2 of 10 rows are stale *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#170**: [Epic #542] 3A — gf180-ldo maturation + Challenge #5 brief *(architect)* *(held)*
-- **#1017**: Remove the hand-maintained per-bench status table from sim/README.md: it duplicates the generated sim/CHARACTERIZATION.md and 2 of 10 rows are stale *(hermit)* *(held)*
-- **#1022**: Retire the status mirror in docs/ROADMAP.md: it went stale two days after it was written and every Now item is complete *(hermit)* *(held)*
-- **#1023**: Remove the unread CellSpec.substrate_net field: #691 dropped its only reader *(hermit)*
 
 ## Epics
 
@@ -97,15 +93,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 6 |
-| Held, no other bucket | 14 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 19 |
-| Architect / Hermit proposals | 4 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 7 |
+| Held, no other bucket | 12 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 17 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
