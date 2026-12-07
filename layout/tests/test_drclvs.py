@@ -325,6 +325,34 @@ class RunPdkDrcKltTests(unittest.TestCase):
             ],
         )
 
+    def test_the_result_contract_is_exactly_the_fields_the_driver_reads(self):
+        _, result = self.run_stage4()
+        self.assertEqual(
+            sorted(result),
+            [
+                "asserted_categories",
+                "coverage",
+                "deck",
+                "decks_selection",
+                "engine",
+                "report",
+                "rule_categories",
+                "status",
+                "violations",
+            ],
+        )
+
+    def test_both_category_counts_are_carried_from_their_own_sources(self):
+        report = {
+            "status": "clean",
+            "violation_count": 0,
+            "coverage": {"rule_categories": ["cat.a"]},
+            "coverage_assertion": {"satisfied": True},
+        }
+        _, result = self.run_stage4(report=report, categories=("cat.a", "cat.b"))
+        self.assertEqual(result["rule_categories"], 1)
+        self.assertEqual(result["asserted_categories"], 2)
+
 
 class CellRegistryTests(unittest.TestCase):
     """The --cell registry this issue's generalization introduces."""

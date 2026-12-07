@@ -213,7 +213,6 @@ def run_pdk_drc(
     return {
         "report": out_json,
         "rule_categories": len(categories),
-        "category_names": set(categories),
         "violations": report["violation_count"],
         "status": report["status"],
         "deck": "gf180mcu.drc",
