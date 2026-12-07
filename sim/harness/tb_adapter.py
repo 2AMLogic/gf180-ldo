@@ -10,8 +10,9 @@ in the request's own vocabulary. This module does that once, so a per-bench
 ``klt_run.py`` is a few lines and the measurements and bounds stay in
 ``tb.json``:
 
-* the first analysis line becomes ``request.analysis`` (``dc Vsup 2.2 1.75
-  -0.005`` -> ``{"kind": "dc", "args": "Vsup 2.2 1.75 -0.005"}``);
+* each analysis line becomes the ``request.analysis`` of one request
+  (``dc Vsup 2.2 1.75 -0.005`` -> ``{"kind": "dc", "args": "Vsup 2.2 1.75
+  -0.005"}``);
 * ``meas <type> <name> ...`` lines become ``measurements[].spice`` ``.meas``
   cards;
 * every ``measure`` entry becomes a ``measurements[].expr``, with the local
@@ -32,8 +33,11 @@ splits it into one request per analysis (and supply point) -- ``op1``, ``ac1``, 
 order the deck runs them -- and assigns each ``measure`` entry to the state
 whose plot it reads (``ac1.x`` and ``meas ac`` card results to ``ac1``; a vector
 read with no qualifier to the LAST analysis, which is the plot ngspice leaves
-current); :func:`jobs` is the multi-state counterpart of :func:`job`. The
-single-analysis path (:func:`job`) is unchanged.
+current); :func:`jobs` is the multi-state counterpart of :func:`job`. Both
+paths read ``tb.analyses`` with one parser, :func:`_split_states`:
+:func:`measurements` -- behind :func:`job` and :func:`supply_jobs` -- requires
+its raw output to be exactly one analysis and no ``set`` line, and
+:func:`states` keeps every analysis.
 
 What it deliberately does not do: a ``measure`` entry that reads two different
 plots, or qualifies a vector by a plot its state does not produce, raises
@@ -101,35 +105,6 @@ _QUALIFIED = re.compile(r"\b(?:op|dc|ac|tran|noise|tf|sens|pz|disto)\d+\.\w+(?:\
 
 class UnsupportedTb(ValueError):
     """The manifest asks for something the single-analysis request cannot say."""
-
-
-def split_analyses(analyses) -> tuple[dict, list[dict]]:
-    """``tb.analyses`` -> (``request.analysis``, [``.meas`` measurement specs])."""
-    analysis: dict | None = None
-    cards: list[dict] = []
-    for line in (a.strip() for a in analyses):
-        if not line:
-            continue
-        head, _, rest = line.partition(" ")
-        word = head.lower()
-        if word in ("meas", "measure"):
-            fields = rest.split()
-            if len(fields) < 2:
-                raise UnsupportedTb(f"malformed meas line: {line!r}")
-            cards.append({"name": fields[1], "spice": f".meas {rest.strip()}"})
-        elif word in _ANALYSIS_KINDS:
-            if analysis is not None:
-                raise UnsupportedTb(
-                    f"second analysis line {line!r} after {analysis['kind']!r}: this adapter "
-                    "maps a bench with ONE analysis; a chained op/ac bench needs "
-                    "request.analysis_steps"
-                )
-            analysis = {"kind": word, "args": rest.strip()}
-        else:
-            raise UnsupportedTb(f"unsupported analysis line {line!r}")
-    if analysis is None:
-        raise UnsupportedTb("no analysis line in 'analyses'")
-    return analysis, cards
 
 
 def map_expr(expr: str, kind: str, measure_names, n: int = 1) -> str:
@@ -214,9 +189,22 @@ def measurements(tb: tbmod.Testbench) -> tuple[dict, list[dict]]:
     :func:`measurement_specs` (the rules :func:`states` applies to each of a
     chained bench's states), with ``limits`` / ``spec_row`` declared on the
     bench's spec rows (:func:`with_spec_rows`).
+
+    ``tb.analyses`` goes through the same :func:`_split_states` parser
+    :func:`states` uses, and the ONE-analysis rule is applied to its raw
+    output: a second analysis is refused even when only one of the two has an
+    assigned measurement, and so is any ``set`` line.
     """
-    analysis, cards = split_analyses(tb.analyses)
-    return analysis, with_spec_rows(tb, measurement_specs(tb, cards, list(tb.measure), analysis["kind"]))
+    sts, init = _split_states(tb.analyses)
+    if len(sts) != 1:
+        raise UnsupportedTb(
+            f"{tb.name}: {len(sts)} analysis lines: this adapter maps a bench with ONE analysis "
+            "onto one request; a chained bench goes through jobs()"
+        )
+    if init:
+        raise UnsupportedTb(f"{tb.name}: set line {init[0]!r}: a single-analysis request would silently drop it")
+    (state,) = sts
+    return state.analysis, with_spec_rows(tb, measurement_specs(tb, state.cards, list(tb.measure), state.kind))
 
 
 def with_spec_rows(tb: tbmod.Testbench, specs: list[dict]) -> list[dict]:

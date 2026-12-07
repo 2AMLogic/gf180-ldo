@@ -116,29 +116,6 @@ class ParamOverride(unittest.TestCase):
         self.assertEqual(tb.checks["recovery18_us"]["max"], 20.0)
 
 
-class SplitAnalyses(unittest.TestCase):
-    def test_single_supply_sweep_and_meas_cards(self):
-        analysis, cards = ta.split_analyses(
-            ["dc Vsup 2.20 1.75 -0.005", "meas dc vin_knee_v WHEN v(vout)=1.764 FALL=1"]
-        )
-        self.assertEqual(analysis, {"kind": "dc", "args": "Vsup 2.20 1.75 -0.005"})
-        self.assertEqual(cards, [{"name": "vin_knee_v",
-                                  "spice": ".meas dc vin_knee_v WHEN v(vout)=1.764 FALL=1"}])
-
-    def test_nested_sweep_keeps_both_source_triples(self):
-        analysis, cards = ta.split_analyses(["dc Vsup 2.97 3.63 0.66 Vilc 1m 50m 49m"])
-        self.assertEqual(analysis["args"], "Vsup 2.97 3.63 0.66 Vilc 1m 50m 49m")
-        self.assertEqual(cards, [])
-
-    def test_chained_analyses_are_refused(self):
-        with self.assertRaises(ta.UnsupportedTb):
-            ta.split_analyses(["op", "ac dec 10 1 1e6"])
-
-    def test_no_analysis_is_refused(self):
-        with self.assertRaises(ta.UnsupportedTb):
-            ta.split_analyses(["meas dc x FIND v(a) AT=1"])
-
-
 class MapExpr(unittest.TestCase):
     def test_m_reference_to_a_measurement_is_bare(self):
         self.assertEqual(
@@ -158,6 +135,49 @@ class MapExpr(unittest.TestCase):
 
 
 class Measurements(unittest.TestCase):
+    def _single(self, analyses):
+        """``dropout-vs-load`` re-declared with ``analyses``: nothing measured, no spec rows."""
+        return dataclasses.replace(_tb("dropout-vs-load"), analyses=tuple(analyses), measure={}, spec_rows={})
+
+    def test_single_supply_sweep_and_meas_cards(self):
+        analysis, specs = ta.measurements(
+            self._single(["dc Vsup 2.20 1.75 -0.005", "meas dc vin_knee_v WHEN v(vout)=1.764 FALL=1"]))
+        self.assertEqual(analysis, {"kind": "dc", "args": "Vsup 2.20 1.75 -0.005"})
+        self.assertEqual(specs, [{"name": "vin_knee_v",
+                                  "spice": ".meas dc vin_knee_v WHEN v(vout)=1.764 FALL=1"}])
+
+    def test_nested_sweep_keeps_both_source_triples(self):
+        analysis, specs = ta.measurements(self._single(["dc Vsup 2.97 3.63 0.66 Vilc 1m 50m 49m"]))
+        self.assertEqual(analysis["args"], "Vsup 2.97 3.63 0.66 Vilc 1m 50m 49m")
+        self.assertEqual(specs, [])
+
+    def test_chained_analyses_are_refused(self):
+        with self.assertRaises(ta.UnsupportedTb):
+            ta.measurements(self._single(["op", "ac dec 10 1 1e6"]))
+
+    def test_two_analyses_are_refused_when_only_one_is_measured(self):
+        tb = dataclasses.replace(_tb("amp-openloop"), analyses=("op", "ac dec 40 0.1 1e9"),
+                                 measure={"gain": "ac1.v(vg1)"})
+        (state,), _ = ta.states(tb)
+        self.assertEqual(state.name, "ac1")
+        with self.assertRaises(ta.UnsupportedTb):
+            ta.measurements(tb)
+
+    def test_no_analysis_is_refused(self):
+        with self.assertRaises(ta.UnsupportedTb):
+            ta.measurements(self._single([]))
+
+    def test_a_set_line_is_refused(self):
+        with self.assertRaises(ta.UnsupportedTb):
+            ta.measurements(self._single(["set units=degrees", "ac dec 10 1 1e6"]))
+
+    def test_a_card_without_its_own_analysis_is_refused(self):
+        for analyses in (["meas dc x FIND v(a) AT=1"], ["ac dec 10 1 1e6", "meas dc x FIND v(a) AT=1"]):
+            with self.subTest(analyses=analyses):
+                with self.assertRaises(ta.UnsupportedTb) as cm:
+                    ta.measurements(self._single(analyses))
+                self.assertIn("precedes any", str(cm.exception))
+
     def test_dropout_derives_from_meas_cards_via_param(self):
         _, specs = ta.measurements(_tb("dropout-vs-load"))
         by = {s["name"]: s for s in specs}
@@ -231,18 +251,6 @@ class Measurements(unittest.TestCase):
             with self.assertRaises(ta.UnsupportedTb) as cm:
                 ta.measurements(self._gain_card(expr))
             self.assertIn("measure 'a0_db' reuses the name of a .meas card in ac1", str(cm.exception), expr)
-
-    def test_both_paths_agree_on_every_single_analysis_bench(self):
-        # The six benches main() runs through job()/supply_jobs(): the same cards
-        # and ordered measure names give states() and measurements() the same specs.
-        for slug in ("dropout-vs-load", "line-regulation", "load-regulation", "load-transient",
-                     "quiescent-current", "startup"):
-            tb = _tb(slug)
-            _, specs = ta.measurements(tb)
-            (state,), _ = ta.states(tb)
-            self.assertEqual(state.specs,
-                             [{k: v for k, v in s.items() if k not in ("limits", "spec_row")} for s in specs], slug)
-
 
 class JobGrid(unittest.TestCase):
     def test_grid_sizes_match_the_local_records(self):
