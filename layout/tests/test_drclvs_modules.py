@@ -43,7 +43,6 @@ CELL_SYMBOLS = {
     "PASS_ARRAY_DIR",
     "DIVIDER_DIR",
     "SIM_NETLIST_DIR",
-    "LVS_ROUTES",
     "CellSpec",
     "TESTCELL_SPEC",
     "PASSIVES_SPEC",

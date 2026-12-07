@@ -5,8 +5,8 @@
 
 No PDK, klayout, or xschem required: these tests exercise ``write_record()``'s
 append-only guard, the ``--cell`` registry, the switch contracts the pinned
-DRC/LVS decks read, the netlist-dir guard, and ``deck_env()``'s pmap(1)
-stand-in -- not the DRC/LVS stages themselves.
+DRC deck reads, the netlist-dir guard, and ``check_env()``'s PDK requirements
+-- not the DRC/LVS stages themselves.
 
 Issue #950 moved the LVS negative-control suites into ``test_lvs_controls.py``
 and the ``klt erc`` supply-stage suites into ``test_erc_stage.py``, both still
@@ -134,9 +134,7 @@ class CheckEnvTests(unittest.TestCase):
         self.lvs.touch()
 
     def check_cell(self, cell, expected_status):
-        raw = dataclasses.replace(drclvs.TESTCELL_SPEC, key="raw", lvs_route="pdk-deck")
         with (
-            patch.dict(drclvs.CELLS, {raw.key: raw}),
             patch.object(drclvs, "find_pdk", return_value=self.pdk),
             patch.object(drclvs, "tool_path", side_effect=lambda name: f"/bin/{name}"),
             redirect_stdout(io.StringIO()) as output,
@@ -145,74 +143,21 @@ class CheckEnvTests(unittest.TestCase):
         self.assertEqual(status, expected_status, output.getvalue())
         return output.getvalue()
 
-    def test_only_raw_lvs_requires_the_runset(self):
-        self.check_cell("raw", 0)
+    def test_no_registered_cell_requires_the_lvs_runset(self):
+        """`klt lvs` drives the curated deck, so the PDK's own runset is no
+        flow input: its absence must not fail any cell's --check-env."""
         self.lvs.unlink()
-        self.check_cell("testcell", 0)
-        self.assertIn(f"MISSING LVS deck: {self.lvs}", self.check_cell("raw", 2))
-
-    def test_both_routes_require_the_drc_driver(self):
-        self.drc.unlink()
-        for cell in ("testcell", "raw"):
+        for cell in drclvs.CELLS:
             with self.subTest(cell=cell):
-                self.assertIn(f"MISSING DRC deck driver: {self.drc}", self.check_cell(cell, 2))
+                self.assertNotIn("LVS deck", self.check_cell(cell, 0))
 
-
-class DeckEnvTests(unittest.TestCase):
-    """The pmap(1) stand-in that keeps the PDK decks runnable off Linux."""
-
-    def test_real_pmap_is_used_unchanged(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run_dir = Path(tmp)
-            original = drclvs.tool_path
-            drclvs.tool_path = lambda name: "/usr/bin/pmap"
-            try:
-                env, provenance = drclvs.deck_env(run_dir)
-            finally:
-                drclvs.tool_path = original
-            self.assertEqual(provenance, "host")
-            self.assertFalse((run_dir / "shims").exists())
-            self.assertEqual(env["PATH"], os.environ["PATH"])
-
-    def test_missing_pmap_gets_an_executable_shim_on_path(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run_dir = Path(tmp)
-            original = drclvs.tool_path
-            drclvs.tool_path = lambda name: None
-            try:
-                env, provenance = drclvs.deck_env(run_dir)
-            finally:
-                drclvs.tool_path = original
-            self.assertEqual(provenance, "shimmed")
-            shim = run_dir / "shims" / "pmap"
-            self.assertTrue(os.access(shim, os.X_OK), shim)
-            self.assertEqual(env["PATH"].split(os.pathsep)[0], str(run_dir / "shims"))
-
-    def test_shim_output_survives_the_decks_column_slice(self):
-        """The decks do `pmap <pid> | tail -1`[10, 40].strip` -- that must not be nil.
-
-        Reproduces the exact Ruby expression from the gf180mcu decks' logger
-        formatter against the shim's real output: a shim whose line is shorter
-        than 11 characters would slice to nil and crash the deck the same way
-        a missing pmap does.
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            run_dir = Path(tmp)
-            original = drclvs.tool_path
-            drclvs.tool_path = lambda name: None
-            try:
-                drclvs.deck_env(run_dir)
-            finally:
-                drclvs.tool_path = original
-            proc = subprocess.run(
-                [str(run_dir / "shims" / "pmap"), str(os.getpid())],
-                capture_output=True, text=True, check=True,
-            )
-            last = proc.stdout.splitlines()[-1]
-            sliced = last[10:50].strip()     # Ruby's String#[10, 40] then .strip
-            self.assertTrue(sliced, f"empty slice from {last!r}")
-            self.assertTrue(sliced.endswith("K"), sliced)
-            self.assertTrue(sliced[:-1].strip().isdigit(), sliced)
+    def test_every_registered_cell_requires_the_drc_deck_driver(self):
+        self.drc.unlink()
+        for cell in drclvs.CELLS:
+            with self.subTest(cell=cell):
+                self.assertIn(
+                    f"MISSING DRC deck driver: {self.drc}", self.check_cell(cell, 2)
+                )
 
 
 class RunPdkDrcKltTests(unittest.TestCase):
@@ -381,114 +326,6 @@ class RunPdkDrcKltTests(unittest.TestCase):
         )
 
 
-def lvs_switches_of(cmd: list[str]) -> dict[str, str]:
-    """Pull the ``-rd key=value`` switches out of an emitted klayout command."""
-    switches = {}
-    it = iter(cmd)
-    for arg in it:
-        if arg == "-rd":
-            key, _, value = next(it).partition("=")
-            switches[key] = value
-    return switches
-
-
-class RunLvsSwitchesTests(unittest.TestCase):
-    """Stage 5 must pass the switches the pinned runset actually reads.
-
-    The pinned ``gf180mcu.lvs`` reads every compare-affecting option as its
-    own ``-rd`` global, each defaulting to FALSE through ``bool_check?``
-    (``tech/lvs/gf180mcu.lvs:109``): nothing is derived any more. A driver
-    that relies on the pre-bump derivation therefore runs a compare whose
-    SIMPLIFY and IMPLICIT_CONNECT are both off -- parallel devices never
-    merge, same-named nets never join -- and gets a well-formed WRONG
-    verdict, not an error (issue #642). These tests hold ``run_lvs()`` to
-    the switch set the pinned deck needs, so the next PDK bump that changes
-    the defaults cannot silently reintroduce the gap.
-    """
-
-    def run_stage5(self, spec_key: str):
-        """Run run_lvs() with run_logged stubbed; return the emitted switches."""
-        captured: dict = {}
-
-        def fake_run_logged(cmd, log, what, env=None):
-            captured["cmd"] = cmd
-            captured["env"] = env
-            for arg in cmd:
-                if arg.startswith("report="):
-                    Path(arg.split("=", 1)[1]).write_text("<lvsdb/>")
-            return "INFO : Congratulations! Netlists match."
-
-        original = drclvs.run_logged
-        drclvs.run_logged = fake_run_logged
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                run_dir = Path(tmp)
-                spec = drclvs.CELLS[spec_key]
-                drclvs.run_lvs(
-                    fake_pdk(run_dir / "pdk"), spec,
-                    run_dir / "in.gds", run_dir / "ref.spice", run_dir,
-                    run_dir / "lvs.log", "lvs",
-                )
-        finally:
-            drclvs.run_logged = original
-        return lvs_switches_of(captured["cmd"])
-
-    def test_simplify_is_passed_and_tracks_simplify_extracted(self):
-        """``$simplify`` alone gates SIMPLIFY now (``gf180mcu.lvs:149``, both
-        sides at :427-428): if it stops being passed, the deck silently runs
-        with it FALSE and parallel devices stop merging."""
-        for key, spec in drclvs.CELLS.items():
-            with self.subTest(cell=key):
-                switches = self.run_stage5(key)
-                self.assertEqual(
-                    switches.get("simplify"),
-                    "true" if spec.simplify_extracted else "false",
-                )
-        self.assertEqual(self.run_stage5("testcell")["simplify"], "true")
-        self.assertEqual(self.run_stage5("divider")["simplify"], "false")
-
-    def test_implicit_connect_is_always_passed_true(self):
-        """``$implicit_connect`` alone gates ``connect_implicit('*')``
-        (``gf180mcu.lvs:179`` / :415): drclvs_passives draws no strapping
-        metal and relies on that join, so it must never be left unset."""
-        for key in drclvs.CELLS:
-            with self.subTest(cell=key):
-                self.assertEqual(self.run_stage5(key).get("implicit_connect"), "true")
-
-    def test_top_lvl_pins_stays_paired_with_simplify_extracted(self):
-        """An independent switch in the pinned runset (``gf180mcu.lvs:159``),
-        kept inverted against ``simplify`` exactly as probe-verified: the
-        flow vehicles run ``top_lvl_pins=false``, the divider ``true``."""
-        self.assertEqual(self.run_stage5("testcell")["top_lvl_pins"], "false")
-        self.assertEqual(self.run_stage5("divider")["top_lvl_pins"], "true")
-
-    def test_stage5_drives_the_pinned_runset(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run_dir = Path(tmp)
-            cmd = None
-
-            def fake_run_logged(cap_cmd, log, what, env=None):
-                nonlocal cmd
-                cmd = cap_cmd
-                for arg in cap_cmd:
-                    if arg.startswith("report="):
-                        Path(arg.split("=", 1)[1]).write_text("<lvsdb/>")
-                return "INFO : Congratulations! Netlists match."
-
-            original = drclvs.run_logged
-            drclvs.run_logged = fake_run_logged
-            try:
-                drclvs.run_lvs(
-                    fake_pdk(run_dir / "pdk"), drclvs.TESTCELL_SPEC,
-                    run_dir / "in.gds", run_dir / "ref.spice", run_dir,
-                    run_dir / "lvs.log", "lvs",
-                )
-            finally:
-                drclvs.run_logged = original
-            self.assertEqual(cmd[:3], ["klayout", "-b", "-r"])
-            self.assertTrue(cmd[3].endswith("/lvs/gf180mcu.lvs"), cmd[3])
-
-
 class CellRegistryTests(unittest.TestCase):
     """The --cell registry this issue's generalization introduces."""
 
@@ -573,8 +410,8 @@ class NetlistDirGuardTests(unittest.TestCase):
 
 class KltLvsRequestTests(unittest.TestCase):
     """build_klt_lvs_request(): the committed-report request shape (issue
-    #784), mirroring the sibling precedent's keys and carrying the raw
-    route's per-cell knobs onto their klt counterparts."""
+    #784), mirroring the sibling precedent's keys and carrying the per-cell
+    compare knobs."""
 
     def request_for(self, spec_key: str) -> dict:
         spec = drclvs.CELLS[spec_key]
@@ -625,9 +462,9 @@ class KltLvsRequestTests(unittest.TestCase):
         self.assertEqual(request["options"], {"combine_devices": False})
 
 
-class LvsRouteRegistryTests(unittest.TestCase):
-    """The per-cell LVS routing (issue #784): klt wherever the curated path
-    can express the reference, raw PDK runset only for a named gap."""
+class GdsPathRegistryTests(unittest.TestCase):
+    """The committed-GDS registry (issue #784): which cells commit the GDS
+    every klt report pins by content hash, and which stay scratch-only."""
 
     def test_the_three_committed_cells_have_a_committed_gds(self):
         for key in ("pass_array", "divider", "passives"):
@@ -639,17 +476,6 @@ class LvsRouteRegistryTests(unittest.TestCase):
 
     def test_the_scratch_flow_vehicles_commit_no_gds(self):
         self.assertIsNone(drclvs.CELLS["testcell"].gds_path)
-
-    def test_the_default_route_is_klt(self):
-        for key in ("testcell", "pass_array", "divider", "passives"):
-            self.assertEqual(drclvs.CELLS[key].lvs_route, "klt", key)
-
-    def test_an_unknown_route_is_refused(self):
-        with tempfile.TemporaryDirectory():
-            with self.assertRaises(ValueError):
-                dataclasses.replace(
-                    drclvs.CELLS["testcell"], lvs_route="carrier-pigeon"
-                )
 
 
 class GdsEqualModuloTimestampsTests(unittest.TestCase):
