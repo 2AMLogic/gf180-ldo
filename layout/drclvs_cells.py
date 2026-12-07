@@ -81,15 +81,6 @@ class CellSpec:
     # apply to this cell's netlist (check_controls_apply, called before any
     # LVS run, turns "this control does nothing here" into a hard error).
     controls: tuple[Control, ...]
-    # The schematic's bulk/substrate port NAME. Not an LVS deck switch: the
-    # pinned deck dereferences no lvs_sub global (issue #691) and names the
-    # substrate itself instead --
-    # rule_decks/substrate_connections.lvs hardcodes
-    # `connect_global(..., 'SUB')`. This field is only the port name the
-    # schematic netlist carries; whether the deck should ever take the
-    # substrate net from the run is a separate decision, deliberately not
-    # made here.
-    substrate_net: str = "VSS"
     # The LVS deck's `poly_res` switch: which high-sheet ppolyf_u_* flavour
     # the deck extracts. A `case POLY_RES` in rule_decks/res_extraction.lvs
     # means exactly one of 1k/2k/3k is recognised per run, so a cell built
@@ -200,7 +191,6 @@ TESTCELL_SPEC = CellSpec(
     netlist_dir=TESTCELL_DIR / "netlist",
     xschem_library_paths=(TESTCELL_DIR,),
     controls=MOS_CONTROLS,
-    substrate_net="VSS",
     description="one nfet_03v3, W=2 um, L=0.28 um, nf=1",
     scope_note=(
         "It says **nothing** about the LDO. The cell is one transistor; no "
@@ -217,7 +207,6 @@ PASSIVES_SPEC = CellSpec(
     netlist_dir=PASSIVES_DIR / "netlist",
     xschem_library_paths=(PASSIVES_DIR,),
     controls=MOS_CONTROLS,
-    substrate_net="VSS",
     description=(
         "one ppolyf_u_1k H-poly resistor, one cap_mim_2f0 MIM cap, and one "
         "2-finger nfet_03v3 -- the passive-bearing flow vehicle (issue #313)"
@@ -254,9 +243,6 @@ PASS_ARRAY_SPEC = CellSpec(
     netlist_dir=PASS_ARRAY_DIR / "netlist",
     xschem_library_paths=(PASS_ARRAY_DIR,),
     controls=MOS_CONTROLS,
-    # The pass device is a PMOS in an n-well tied to VIN; nothing in this cell
-    # touches the p-substrate, but the deck still needs a name for it.
-    substrate_net="VSS",
     gds_path=PASS_ARRAY_DIR / "pass_array.gds",
     # The reference expresses the array as one nf=40 MOS card; the klt
     # compare must fold the 40 drawn parallel units to meet it (see the
@@ -294,7 +280,6 @@ DIVIDER_SPEC = CellSpec(
     netlist_dir=DIVIDER_DIR / "netlist",
     xschem_library_paths=(DIVIDER_DIR,),
     controls=PASSIVE_CONTROLS,
-    substrate_net="VSS",
     poly_res="3k",
     gds_path=DIVIDER_DIR / "fb_divider.gds",
     # KLayout declares a resistor class's L/W/A/P parameters *secondary*, so

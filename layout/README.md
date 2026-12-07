@@ -28,7 +28,7 @@ python3 layout/drclvs.py --record       # ... and write layout/records/<record-i
 ```
 
 `drclvs.py` is a **generalized driver, not a testcell-only script**: the stages
-above take a `CellSpec` (GDS generator, LVS reference schematic, substrate net,
+above take a `CellSpec` (GDS generator, LVS reference schematic,
 its own pair of LVS negative controls, where the exported netlist is
 committed) rather than hardcoded constants. `--cell testcell` (the default)
 and `--cell passives` are *flow vehicles* rather than design blocks;
