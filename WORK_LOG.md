@@ -11,6 +11,12 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-07
 
+- **PR #1040**: chore(loom): resync installed Loom to v0.20.108
+- **PR #1039**: docs(sim): retire the hand-maintained per-bench status table
+- **PR #1037**: chore(loom): resync installed Loom to v0.20.103
+- **PR #1034**: refactor(sim): reuse the shared CSV merge for soft-start peak runs
+- **Issue #1029** (closed): Reuse the shared CSV merge for soft-start peak runs
+- **Issue #1017** (closed): Remove the hand-maintained per-bench status table from sim/README.md: it duplicates the generated sim/CHARACTERIZATION.md and 2 of 10 rows are stale
 - **PR #1028**: refactor(sim): parse tb.analyses in measurements() via _split_states
 - **PR #1032**: refactor: drop category_names from the native DRC result contract
 - **PR #1036**: docs(sim): trim duplicated history from the two PSRR Claim fields
