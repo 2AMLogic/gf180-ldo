@@ -52,14 +52,10 @@ ALLOWLIST: dict[str, tuple[int, str]] = {
            "the tests holding load_script's contract"),
     "spec/check_spec_table.py": (
         1, "documented #625 carve-out: runs from spec/, no sim/ on sys.path"),
-    # The remaining two sites register the module in sys.modules before
-    # executing and do not put sim/ on sys.path ahead of their
-    # spec_from_file_location call: klt_peak_run.py derives REPO (and its
-    # sim/ sys.path entry) from the klt_run.py module it loads first, and
-    # test_ab_loop_stability.py loads its target script without adding sim/
-    # to sys.path (#706/#778).
-    "sim/soft-start/testbench/klt_peak_run.py": (
-        1, "registers in sys.modules; loads klt_run.py before sim/ is on sys.path (#630/#700)"),
+    # The remaining site registers the module in sys.modules before
+    # executing and does not put sim/ on sys.path ahead of its
+    # spec_from_file_location call: test_ab_loop_stability.py loads its
+    # target script without adding sim/ to sys.path (#706/#778).
     "sim/tests/test_ab_loop_stability.py": (
         1, "registers in sys.modules; unique-name load beside its driver test (#630/#700)"),
 }

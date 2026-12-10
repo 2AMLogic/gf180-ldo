@@ -6,7 +6,9 @@ the run before any fleet time, a committed record id is never rewritten, both
 ``--part`` halves accumulate into one staged record minted once (and
 ``summary.csv`` accumulates both halves instead of the second clobbering the
 first, issue #687), and minting commits only the manifest, the summary and the
-``klt-report.json`` envelopes.
+``klt-report.json`` envelopes. Its sibling ``klt_run.py`` is loaded through
+``harness.loader.load_script``, so a sibling that fails to import leaves
+nothing registered under the chosen name (issue #1043).
 No PDK, ngspice, klt or fleet required; ``run_ab`` is faked.
 
     python3 -m unittest sim/tests/test_klt_peak_run.py -v
@@ -17,7 +19,9 @@ from __future__ import annotations
 import contextlib
 import csv
 import io
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -163,6 +167,41 @@ class PeakDriverRouting(drt.RoutingContract, unittest.TestCase):
                         run_ab=lambda *a, **kw: {"new": {}, "baseline": {}})
         self.assertEqual(rc, 0)
         self.assertEqual(path.read_bytes(), before)
+
+
+class PeakDriverSiblingLoad(unittest.TestCase):
+    """The driver loads ``klt_run.py`` through ``harness.loader.load_script``
+    under its chosen name ``soft_start_klt_run`` (issue #1043): a sibling that
+    raises while being imported propagates the error and leaves nothing
+    registered under that name."""
+
+    def test_a_failed_sibling_load_leaves_no_stale_module_entry(self):
+        chosen = "soft_start_klt_run"
+        prior = sys.modules.get(chosen)
+        path_before = list(sys.path)
+
+        def restore():
+            sys.path[:] = path_before
+            sys.modules.pop("ss_klt_peak_run_scratch", None)
+            if prior is None:
+                sys.modules.pop(chosen, None)
+            else:
+                sys.modules[chosen] = prior
+
+        self.addCleanup(restore)
+        with tempfile.TemporaryDirectory() as tmp:
+            tb = Path(tmp) / "sim" / "soft-start" / "testbench"
+            tb.mkdir(parents=True)
+            shutil.copy(SIM_DIR / "soft-start" / "testbench" / "klt_peak_run.py",
+                        tb / "klt_peak_run.py")
+            (tb / "klt_run.py").write_text(
+                "raise RuntimeError('boom during sibling exec')\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as caught:
+                load_script("ss_klt_peak_run_scratch", tb / "klt_peak_run.py")
+            self.assertIn("boom during sibling exec", str(caught.exception))
+        stale = sys.modules.get(chosen)
+        self.assertIsNone(stale,
+                          "a failed sibling load left a half-initialized module registered")
 
 
 if __name__ == "__main__":
