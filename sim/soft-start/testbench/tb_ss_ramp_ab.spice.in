@@ -54,20 +54,7 @@
 *
 * Template: the at-sign-delimited placeholders are substituted by ramp_ab.py.
 
-.include "@DESIGN_INCLUDE@"
-.lib "@MODEL_LIB@" @MOS_CORNER@
-.lib "@MODEL_LIB@" @RES_CORNER@
-.lib "@MODEL_LIB@" @BJT_CORNER@
-.lib "@MODEL_LIB@" @DIODE_CORNER@
-.lib "@MODEL_LIB@" @MOSCAP_CORNER@
-.lib "@MODEL_LIB@" @MIMCAP_CORNER@
-
-.temp @TEMP_C@
-
-* Per-finger model binning -- see docs/environment-setup.md and DR-0025.
-* Without it the pass device (W=2800u nf=40) resolves to no declared bin and
-* ngspice hard-errors.
-.options wnflag=1
+@MODEL_PREAMBLE@
 
 .include "@LDO_NETLIST@"
 
