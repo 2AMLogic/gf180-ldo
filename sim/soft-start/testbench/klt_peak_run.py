@@ -24,11 +24,14 @@ once, after the last part (the store refuses a second mint of the same id).
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+sys.path.insert(0, str(REPO / "sim"))
+from harness.loader import load_script  # noqa: E402
+
 # klt_run.py is loaded by path under a unique name, never a bare
 # ``import klt_run``: this driver is itself loaded by filesystem path (tests,
 # other drivers), and the bare name is ambiguous across the 16 benches -- it
@@ -36,14 +39,9 @@ HERE = Path(__file__).resolve().parent
 # (issues #693/#630; enforced by sim/tests/test_sibling_import_names.py,
 # issue #700). Same rule and pattern as
 # sim/soft-start-loop-gain/testbench/sweep.py.
-_klt_run_spec = importlib.util.spec_from_file_location(
-    "soft_start_klt_run", HERE / "klt_run.py")
-kr = importlib.util.module_from_spec(_klt_run_spec)
-sys.modules["soft_start_klt_run"] = kr
-_klt_run_spec.loader.exec_module(kr)
+kr = load_script("soft_start_klt_run", HERE / "klt_run.py")
 
 kb, run_ab = kr.kb, kr.run_ab
-REPO = kr.REPO
 from harness import tb_adapter  # noqa: E402
 from harness.klt_ab import write_summary_csv  # noqa: E402
 
