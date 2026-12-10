@@ -9,6 +9,15 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-10
+
+- **PR #1044**: refactor(sim): load the soft-start peak sibling through load_script
+- **Issue #1043** (closed): Use the shared script loader for the soft-start peak driver
+
+### 2026-12-08
+
+- **PR #1042**: chore(loom): resync installed Loom to v0.20.112
+
 ### 2026-12-07
 
 - **PR #1040**: chore(loom): resync installed Loom to v0.20.108

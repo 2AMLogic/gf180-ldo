@@ -1,7 +1,7 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T12:35:32Z (snapshot; compare against live labels)_
+_Generated: 2026-12-10T20:30:22Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -42,16 +42,12 @@ Issues currently being built (`loom:building`).
 - **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin)
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR
 - **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence
-- **#1017**: Remove the hand-maintained per-bench status table from sim/README.md: it duplicates the generated sim/CHARACTERIZATION.md and 2 of 10 rows are stale
-- **#1029**: Reuse the shared CSV merge for soft-start peak runs
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#795**: docs: submit the VREF servo evidence for ratification review *(held)*
-- **#1034**: refactor(sim): reuse the shared CSV merge for soft-start peak runs
-- **#1037**: chore(loom): resync installed Loom to v0.20.103
 
 ## Approved (Awaiting Merge)
 
@@ -65,7 +61,6 @@ Issues carrying `loom:curated`.
 
 - **#16**: Post-layout extracted re-run of the full verification suite *(curated)* *(held)*
 - **#43**: Soft-start: two per-startup transients (loop acquisition and hand-over) still break the inrush and overshoot clauses *(curated)* *(held)*
-- **#168**: Champion: Merge-Risk Hold Digest *(curated)* *(held)*
 - **#173**: [Epic #542 follow-on] Layout the gf180-ldo LDO block (DRC/LVS-clean GDS) + post-layout PVT re-verification *(curated)* *(held)*
 - **#212**: Startup is 60× slower than TLV7xx because of the ramp bound, not the process — restate the Startup row as a startup-current budget at 1 µF and re-centre the soft-start ~5× faster *(curated)* *(held)*
 - **#259**: soft-start: recover the ~7.18 uA the FB-injection transconductor's degeneration branches burn after hand-over (Iq row binds at 1.29 uA, not 1.96 uA) *(curated)* *(held)*
@@ -79,7 +74,6 @@ Issues carrying `loom:curated`.
 - **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR *(curated)*
 - **#786**: T1 item 7 groundwork: `klt pex` schematic-vs-extracted delta on `pass_array` (dropout and on-resistance), ahead of the full post-layout re-run *(curated)* *(held)*
 - **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence *(curated)*
-- **#1017**: Remove the hand-maintained per-bench status table from sim/README.md: it duplicates the generated sim/CHARACTERIZATION.md and 2 of 10 rows are stale *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -97,11 +91,11 @@ _None._
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 7 |
-| Held, no other bucket | 12 |
-| PRs awaiting review | 3 |
+| In Progress (`loom:building`) | 5 |
+| Held, no other bucket | 13 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 17 |
+| Curated | 15 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
