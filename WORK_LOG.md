@@ -9,6 +9,10 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-13
+
+- **PR #1046**: chore(loom): resync installed Loom to v0.20.125
+
 ### 2026-12-10
 
 - **PR #1044**: refactor(sim): load the soft-start peak sibling through load_script
