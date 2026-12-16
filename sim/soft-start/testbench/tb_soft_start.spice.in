@@ -43,20 +43,11 @@
 * ammeter and the DR-0001 capacitor-window axis live here, in one experiment
 * whose whole subject is the Startup row.
 *
-* Template: run.sh substitutes the @TOKENS@ (PDK paths, corner sections,
+* Template: run.sh substitutes the placeholders (PDK paths, corner sections,
 * temperature, supply, output network, load) and runs the result with
 * `ngspice -b`.
 
-.include "@DESIGN_INCLUDE@"
-.lib "@MODEL_LIB@" @MOS_CORNER@
-.lib "@MODEL_LIB@" @RES_CORNER@
-.lib "@MODEL_LIB@" @BJT_CORNER@
-.lib "@MODEL_LIB@" @DIODE_CORNER@
-.lib "@MODEL_LIB@" @MOSCAP_CORNER@
-.lib "@MODEL_LIB@" @MIMCAP_CORNER@
-
-.temp @TEMP_C@
-.options wnflag=1
+@MODEL_PREAMBLE@
 
 .include "@LDO_NETLIST@"
 

@@ -55,6 +55,7 @@ import netlist_variants as nv  # noqa: E402
 from harness import klt_grid  # noqa: E402
 from harness import loop_margin  # noqa: E402
 from harness import record_compare  # noqa: E402
+from harness.corners import CORNERS, PvtPoint  # noqa: E402
 from harness.deck import TOKEN_RE  # noqa: E402
 from harness.loader import load_script  # noqa: E402
 
@@ -693,6 +694,11 @@ class TestAttributionsCannotBeStructurallyZero(unittest.TestCase):
         self.assertNotIn(target, base)              # -> the check fails it
 
 
+# Nominal render fixtures for the margin and hand-over decks.
+TT_PVT = PvtPoint(corner=CORNERS["tt"], temp_c=27, vdd=3.3)
+TEST_PDK = SimpleNamespace(design_include="/d.ngspice", model_lib="/m.ngspice")
+
+
 class TestDeckTemplate(unittest.TestCase):
     TEXT = (_TB / "tb_ss_loop_gain.spice.in").read_text()
 
@@ -721,24 +727,13 @@ class TestDeckTemplate(unittest.TestCase):
                 self.assertIn(idiom, ls_text)
                 self.assertIn(idiom, self.TEXT)
 
-    def test_the_template_pins_the_model_binning_flag(self):
-        # Without it the W=2800u pass device has no model bin on an ngspice
-        # that is not in HSPICE compatibility mode, and no deck in this repo
-        # parses. Recorded in the record's Environment section too.
-        self.assertIn(".options wnflag=1", self.TEXT)
-
-    def test_every_placeholder_is_substituted_by_the_driver(self):
-        tokens = set(TOKEN_RE.findall(self.TEXT))
-        # Mirror render_deck()'s substitution dict without running ngspice.
-        provided = {
-            "DESIGN_INCLUDE", "MODEL_LIB", "LDO_NETLIST", "MOS_CORNER",
-            "RES_CORNER", "BJT_CORNER", "DIODE_CORNER", "MOSCAP_CORNER",
-            "MIMCAP_CORNER", "TEMP_C", "VIN_V", "CORNER_ID", "CORNER_NAME",
-            "AC_DEC", "F_START", "F_STOP", "CEFF_LIST", "ESR_LIST", "ILOAD",
-            "RLOAD", "PHASE", "VARIANT", "SSR_SOURCE", "SSR_ALTER", "SSR_LIST",
-            "DC_SEED",
-        }
-        self.assertEqual(tokens - provided, set())
+    def test_driver_renders_all_placeholders_and_pins_model_binning(self):
+        rendered = sweep.render_deck(
+            TT_PVT, TEST_PDK, phase="ramp", variant="device", netlist=Path("/n.spice"),
+            ceffs=[1e-6], esrs=[0.1], ac_dec=400,
+        )
+        self.assertEqual(TOKEN_RE.findall(rendered), [])
+        self.assertIn(".options wnflag=1", rendered.splitlines())
 
     def test_the_row_field_list_matches_the_decks_own_echo(self):
         m = re.search(r'echo "ROW ([^"]+)"', self.TEXT)
@@ -1697,22 +1692,8 @@ class TestHandoverMetricsCatchTheDefectsTheyExistToCatch(unittest.TestCase):
 class TestHandoverDeck(unittest.TestCase):
     TEMPLATE = (_TB / "tb_ss_handover.spice.in").read_text()
 
-    class _Corner:
-        name = "tt"
-        sections = ("typical", "res_typical", "bjt_typical", "diode_typical",
-                    "moscap_typical", "mimcap_typical")
-
-    class _Pvt:
-        temp_c, vdd, corner_id = 27.0, 3.3, "tt_27c_3.30v"
-        corner = None
-
-    class _Pdk:
-        design_include, model_lib = "/d.ngspice", "/m.ngspice"
-
     def render(self, variant):
-        pvt = self._Pvt()
-        pvt.corner = self._Corner()
-        return sweep.render_handover_deck(pvt, self._Pdk(), variant=variant,
+        return sweep.render_handover_deck(TT_PVT, TEST_PDK, variant=variant,
                                           netlist=Path("/n.spice"))
 
     def test_every_placeholder_is_substituted_for_both_variants(self):
@@ -1735,7 +1716,7 @@ class TestHandoverDeck(unittest.TestCase):
                          sweep.RATED_LOAD_OHM)
 
     def test_it_pins_the_model_binning_flag(self):
-        self.assertIn(".options wnflag=1", self.TEMPLATE)
+        self.assertIn(".options wnflag=1", self.render("device").splitlines())
 
     def test_neither_variant_names_the_retired_mirror_node(self):
         """Neither rendered deck probes the mirror node, in either variant.
