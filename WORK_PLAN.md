@@ -1,12 +1,12 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T06:05:00Z (snapshot; compare against live labels)_
+_Generated: 2026-12-19T20:44:21Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#1047**: chore(loom): resync installed Loom to v0.20.136 *(held)*
+_None._
 
 ## Very Important
 
@@ -25,14 +25,14 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin)
-- **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-_None._
+- **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin) — open PR #502 (held)
+- **#783**: DR-0037 bias servo: reconcile #320's remaining evidence against the records now on main, run only what is missing, and open the ratification PR — open PR #795 (held)
 
 ## In Progress
 
@@ -52,7 +52,7 @@ PRs waiting on Judge (`loom:review-requested`).
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#1047**: chore(loom): resync installed Loom to v0.20.136 *(held)*
+_None._
 
 ## Proposed
 
@@ -86,14 +86,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 13 |
 | PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 1 |
+| Approved PRs awaiting merge | 0 |
 | Curated | 15 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 0 |
