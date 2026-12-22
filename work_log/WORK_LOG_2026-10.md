@@ -2,6 +2,46 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-22
+
+- **PR #505**: feat(signoff): attest T1 items 1, 9 and 10 via klt signoff --attest
+- **Issue #448** (closed): signoff: attest T1 items 1, 9 and 10 with klt signoff --attest envelopes
+- **PR #490**: sim: attribute load-transient excursions to the DR-0034 pass width and the out-of-envelope output network
+- **PR #499**: docs: record pass-array generator stays its own vs gate-driver power_array_folded (DR-0040)
+- **Issue #498** (closed): Adopt or record: pass-device array generator vs gf180-gate-driver's folded power array (REUSE.md)
+
+### 2026-10-21
+
+- **PR #494**: refactor(sim): share klt grid retry driver between loop sweeps
+- **Issue #492** (closed): Dedup run_grid_klt() DC-seed retry driver and backend selection between loop sweeps
+- **PR #491**: refactor(sim): share ROW coercion and curve capture between loop sweeps
+- **Issue #489** (closed): Dedup run_curve() and ROW coercion between loop-stability and soft-start-loop-gain sweep.py (falsy-zero NaN drift)
+- **PR #487**: sim(mc-output-accuracy): attribute the divider-identity residual to the soft-start FB injection element
+- **PR #481**: Bump Repo Skills 0.24.3 -> 0.24.7
+- **PR #486**: sim: re-qualify load-transient, startup and mc-output-accuracy at f6eeac7 via klt sim
+- **Issue #464** (closed): sim: add klt sim front ends and re-qualify the tb.json reference benches at open_pdks f6eeac7 (part of #430)
+- **Issue #469** (closed): sim: re-qualify transient and Monte Carlo benches load-transient, startup, mc-output-accuracy at f6eeac7 via klt sim (part of #464)
+- **PR #480**: sim: gate the psrr-vs-freq-50ma sink on the supply so ss/-40C/2.97V reaches 50 mA physically
+- **PR #479**: fix(sim): reach DC bench operating points by continuation so the sweeps stay off the pass-device-off root
+- **PR #477**: sim: re-qualify amp-openloop and the PSRR benches at open_pdks f6eeac7 on the batch fleet
+- **PR #475**: spec: DR-0039 attributes the ff/125C line-regulation failure to the soft-start injection residual
+- **PR #474**: sim: shared tb.json klt adapter and fleet re-qualification of three DC-sweep benches at open_pdks f6eeac7
+- **PR #471**: refactor: share one ngspice measurement-line parser across harness consumers
+- **PR #466**: sim: re-qualify iq, current-limit, enable-shutdown at open_pdks f6eeac7 via staged models
+- **Issue #478** (closed): sim: psrr-vs-freq-50ma ss_-40c_2.97v converges to the pass-device-off state (Vout 0.145 V, 5.0 mA)
+- **Issue #473** (closed): line-regulation: ff_125c_3.30v reads ~8.2 mV/V against the ratified 5 mV/V bound (design or spec decision; split from #472)
+- **Issue #472** (closed): sim: three DC-sweep benches regress on the DR-0037 DUT (dropout knee guard x5, ss/-40C false convergence x2)
+- **Issue #470** (closed): Consolidate three drifting ngspice measurement parsers into one
+- **Issue #468** (closed): sim: re-qualify AC benches amp-openloop, psrr-dc, psrr-vs-freq, psrr-vs-freq-50ma at f6eeac7 via klt sim (part of #464)
+- **Issue #467** (closed): sim: shared tb.json klt adapter + re-qualify dropout-vs-load, line-regulation, load-regulation at f6eeac7 (part of #464)
+- **PR #462**: refactor: hoist grid rollup and CSV writer into harness.pvt_log
+- **Issue #461** (closed): Dedup rollup/write_csv between enable-shutdown and current-limit summarize.py
+
+### 2026-10-20
+
+- **PR #431**: feat(sim): pin PDK to open_pdks f6eeac7 via ciel and refuse mismatched trees
+- **Issue #429** (closed): Re-pin open_pdks to f6eeac7: ciel install, PDK search + revision check (phase 1 of #428)
+
 ### 2026-10-18
 
 - **PR #458**: refactor(sim): share klt_run argparse prologue and summary.csv writer
