@@ -9,6 +9,10 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #1059**: chore(loom): resync installed Loom to v0.20.176
+
 ### 2026-12-22
 
 - **PR #1055**: chore(loom): resync installed Loom to v0.20.165
@@ -520,16 +524,4 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 ### 2026-10-25
 
 - **PR #520**: sim: parameterise load-transient output network, add --param override and recovery measures
-
-### 2026-10-24
-
-- **PR #517**: refactor: restore helper names and wrap long line in gen_gds
-- **Issue #510** (closed): pass_array/gen_gds.py: revert over-broad renames from #509 (_insert_merged_region, _contacts_per_merged_region)
-- **PR #509**: refactor: hoist PCell-instantiate and merged-region helpers into gen_gds_common
-- **Issue #508** (closed): Hoist repeated PCell-instantiate and merged-layer-region helpers into gen_gds_common.py
-
-### 2026-10-23
-
-- **PR #512**: feat: store new sim evidence via the artifact store, commit manifests only
-- **Issue #511** (closed): Adopt the common artifact store for sim evidence (manifests in git, bytes via klt artifact)
 
