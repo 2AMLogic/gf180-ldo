@@ -569,7 +569,7 @@ class NoteTests(Base):
         self.r.set_lock(lock)
         self.bad("--check", msg="schema_version 2 must have exactly")
         self.r.set_lock(self.v1_lock())
-        self.bad("--check", msg="legacy schema_version 1")
+        self.bad("--check", msg="unsupported schema_version 1")
 
     def test_readme_note_section_missing_fails_check(self):
         self.r.bootstrap()
@@ -673,62 +673,19 @@ class NoteTests(Base):
         self.r.set_lock(lock)
         self.bad("--check", "--base", "pr", msg="history")
 
-    # -- schema migration ----------------------------------------------------
-    def legacy_base(self):
-        """Base commit holding a v1 (table-only) lock."""
+    def test_legacy_lock_fails_closed_in_tree_and_at_base(self):
         self.r.bootstrap()
+        v2 = self.r.lock()
         self.r.set_lock(self.v1_lock())
-        cst.parse_lock((self.r.root / cst.LOCK).read_text())
         self.r.commit("legacy lock")
         self.branch()
-
-    def test_unchanged_migration_passes_and_preserves_history(self):
-        self.r.bootstrap()
-        self.branch()
-        self.edit_target = lambda: self.r.write("README.md", TABLE.replace("1.8 V", "1.9 V"))
-        self.edit_target()
-        self.r.write_dr("DR-0010-new.md", dr_text(10, "proposed"))
-        self.ok("--write", "--base", "main", "--dr", "DR-0010")
-        self.r.commit("row amendment")
-        history = self.r.lock()["amendments"]
-        # downgrade that lock to v1 on main, then migrate on a branch
-        self.r.git("checkout", "-q", "main")
-        self.r.git("merge", "-q", "--ff-only", "pr")
-        self.r.set_lock(self.v1_lock())
-        self.r.commit("legacy")
-        self.r.git("checkout", "-q", "-b", "mig")
-        self.assertIn("legacy schema_version 1", self.r.run("--check")[1])
-        self.ok("--write")
-        self.assertEqual(self.r.lock()["schema_version"], cst.SCHEMA_VERSION)
-        self.assertEqual(self.r.lock()["amendments"], history)
-        self.ok("--check", "--base", "main")
-        self.ok("--write", "--base", "main")
-        self.ok("--check", "--base", "main")
-
-    def test_migration_plus_note_relaxation_fails(self):
-        self.legacy_base()
-        self.edit_note()
-        self.bad("--write", "--base", "main", "--dr", "DR-0002",
-                 msg="lock schema migration cannot carry ratified-note changes")
-        self.r.write_dr("DR-0010-new.md", dr_text(10, "proposed"))
-        self.bad("--write", "--base", "main", "--dr", "DR-0010",
-                 msg="lock schema migration cannot carry ratified-note changes")
-        # hand-built v2 lock claiming a fresh amendment still fails
-        t, n = cst.parse_table(TABLE), cst.parse_notes(TABLE.replace(*NOTES_EDIT))
-        before = cst.note_hash(cst.parse_notes(TABLE)["5a"])
-        am = [{"row": "note:5a", "before": before, "after": cst.note_hash(n["5a"]), "dr": "DR-0010"}]
-        self.r.write(cst.LOCK, cst.render_lock(t, n, am))
-        self.bad("--check", "--base", "main", msg="schema migration 1 -> 2 must not change ratified notes")
-        # also with the lock migrated first (no amendment) -> inconsistent
-        self.r.write(cst.LOCK, cst.render_lock(t, n, []))
-        self.bad("--check", "--base", "main", msg="schema migration")
-
-    def test_migration_of_table_change_with_dr_still_works(self):
-        self.legacy_base()
-        self.r.write("README.md", TABLE.replace("1.8 V", "1.9 V"))
-        self.r.write_dr("DR-0010-new.md", dr_text(10, "proposed"))
-        self.ok("--write", "--base", "main", "--dr", "DR-0010")
-        self.ok("--check", "--base", "main")
+        self.bad("--check", msg="unsupported schema_version 1")
+        self.bad("--write", msg="unsupported schema_version 1")
+        self.r.set_lock(v2)
+        msg = "base %s: unsupported schema_version 1" % cst.LOCK
+        self.bad("--check", "--base", "main", msg=msg)
+        self.bad("--write", "--base", "main", msg=msg)
+        self.assertEqual(self.r.lock(), v2)
 
     def test_notes_lock_deletion_and_downgrade_fail(self):
         self.r.bootstrap()
@@ -738,7 +695,7 @@ class NoteTests(Base):
         self.r.set_lock(lock)
         self.bad("--check", "--base", "main", msg="notes")
         self.r.set_lock(self.v1_lock())
-        self.bad("--check", "--base", "main", msg="legacy schema_version 1")
+        self.bad("--check", "--base", "main", msg="unsupported schema_version 1")
         # base_check itself rejects a downgraded candidate lock object
         base = cst.read_base(self.r.root, "main")
         t, n = cst.parse_table(TABLE), cst.parse_notes(TABLE)
