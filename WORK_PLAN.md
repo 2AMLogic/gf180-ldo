@@ -1,7 +1,7 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T03:16:12Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T07:31:22Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -42,7 +42,6 @@ Issues currently being built (`loom:building`).
 - **#302**: soft-start: make the FB-injection element's settled residual supply-independent, so the ratified 50 dB PSRR row closes (DR-0031 / T8)
 - **#312**: error_amp mixes ppolyf_u_1k and ppolyf_u_3k, which gf180mcu cannot build on one die — DR-0033 needs amending (blocks #284)
 - **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence
-- **#1057**: Remove the completed schema_version 1 lock migration path from spec/check_spec_table.py
 
 ## PRs Awaiting Review
 
@@ -92,7 +91,7 @@ _None._
 | Very important | 1 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 4 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 13 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
