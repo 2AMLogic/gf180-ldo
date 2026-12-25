@@ -18,6 +18,7 @@ sim/loop-stability/
   testbench/
     tb_loop_stability.spice.in   the Tian dual-injection deck (a template)
     sweep.py                     PVT + load/cap/ESR driver; writes the record
+    record.py                    the record's Markdown renderers; the DR-0001 matrix
     tb_tian_selftest.spice       three loops with analytically known gains
     selftest.py                  asserts the extraction against those loops
     compare_records.py           point-by-point diff of two matrix records
@@ -554,8 +555,9 @@ result. `sim/devchar/CONCLUSIONS.md` §2 puts `ppolyf_u_1k` process spread at
 
 `20260802-151515-2a08fce` closes that gap: `res_ff`/`res_ss` added to the
 process axis (5 → 7 corners, 3240 → 4536 points), the same
-`CORNERS="tt ff ss fs sf res_ff res_ss"` pattern
-`sim/enable-shutdown/testbench/run.sh` already used. **Measured: the
+`CORNERS="tt ff ss fs sf res_ff res_ss"` seven-process set the harness's
+PVT grid uses (`sim/harness/klt_batch.py`'s `LDO_PROCESS`, from
+`sim/harness/corners.py`'s `CORNERS`). **Measured: the
 resistor-corner axis introduces zero new failures** — grouped by the 648
 non-process operating points, the 136 that pass at all 5 MOS corners also
 pass at both `res_ff` and `res_ss`, and the MOS-only vs. resistor-corner pass

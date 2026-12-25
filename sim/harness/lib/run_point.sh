@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
 # Shared "substitute deck template, run ngspice, check the log for fatal
-# lines" driver for the per-PVT-point sweep testbenches:
+# lines" driver for the standalone bash deck drivers:
 #
-#   sim/current-limit/testbench/run.sh
-#   sim/enable-shutdown/testbench/run.sh
 #   sim/soft-start/testbench/run.sh
+#   sim/op-point-sanity/testbench/run.sh
+#   sim/devchar/lib/devchar.sh   (dc_run(); see below)
 #
-# These three testbenches (deliberately standalone rather than
+# (current-limit's and enable-shutdown's bash drivers were removed in #595;
+# those benches run through their klt_run.py.) The standalone testbenches
+# (deliberately standalone rather than
 # sim/harness/ fragments -- see their own headers) each drove an
 # independent copy of the same substitute/run/fatal-check body. This file
-# is the single implementation, following the same shape as
-# sim/devchar/lib/devchar.sh's dc_run() but generalized with an explicit
-# deck/log path pair instead of dc_run's build-dir/tag convention: these
-# testbenches already compute a per-point `corner_id` used for both the
-# deck/log filenames and the fan-out's stdout line, and that computation
+# is the single implementation: it took the shape of sim/devchar/lib/
+# devchar.sh's dc_run() (#193) and generalized it with an explicit deck/log
+# path pair instead of dc_run's build-dir/tag convention, since the PVT
+# sweep testbenches already compute a per-point `corner_id` used for both
+# the deck/log filenames and the fan-out's stdout line, and that computation
 # (which varies per script -- soft-start folds a cap/ESR/Rload triple into
-# it) is left to each caller.
+# it) is left to each caller. dc_run() kept its own copy of the body until
+# #966 and now delegates here too: it passes its deck path as the corner_id
+# (so the FATAL diagnostics name its own artifacts) and discards the stdout
+# echo, leaving exactly one shell implementation of the run/check body.
 #
 # Usage from a testbench's run.sh:
 #
@@ -36,8 +41,9 @@
 
 # This file's own location gives every caller's repo root for free, so the
 # ladder-exhaustion check below (issue #317) needs no cooperation from the
-# sourcing script -- unlike FATAL_LOG_PATTERN, which each caller pulls via
-# sim/harness/lib/pdk_discover.sh and exports itself. Exported (a plain env
+# sourcing script -- unlike FATAL_LOG_PATTERN, which each caller pulls from
+# sim/harness/runner.py (via sim/harness/lib/pdk_discover.sh, or devchar's
+# dc_init()) and exports itself. Exported (a plain env
 # var, not a function) because harness_run_point() runs inside callers'
 # `xargs -P "$JOBS" -I{} bash -c 'run_point $0'` fan-out -- a fresh bash
 # process per point -- and only exported state crosses that boundary; a
@@ -49,6 +55,20 @@
 _RUN_POINT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _RUN_POINT_REPO_ROOT="$(cd "$_RUN_POINT_LIB_DIR/../../.." && pwd)"
 export _RUN_POINT_REPO_ROOT
+
+# Use the same base ID as the Python sweep and rollup, including in xargs workers.
+harness_format_corner_id() {
+  python3 - "$_RUN_POINT_REPO_ROOT" "$@" <<'PYEOF'
+import sys
+
+repo_root, corner, temp, vin = sys.argv[1:]
+sys.path.insert(0, repo_root + "/sim")
+from harness.corners import format_corner_id
+
+print(format_corner_id(corner, float(temp), float(vin)))
+PYEOF
+}
+export -f harness_format_corner_id
 
 # Fails <deck>/<log> against issue #310's DC-continuation-ladder-exhaustion
 # gate, exactly as sim/harness/runner.py's run_point()/run_ngspice_deck() do
@@ -130,43 +150,4 @@ harness_run_point() {
     return 1
   fi
   echo "$corner_id"
-}
-
-# Shared per-PVT-point wrapper for the two testbenches whose `corner_id`
-# computation is identical -- current-limit and enable-shutdown (issue
-# #211). Both take just (corner, temp, vin) with the same
-# `<corner>_<temp>c_<vin>v` corner_id format and the same 10-key
-# harness_run_point() argument list, differing only in which deck template
-# they substitute into. soft-start folds an extra cap/ESR/Rload triple into
-# its corner_id (see the file header above) and op-point-sanity does its
-# own log-parsing on top, so neither can be folded in here -- this covers
-# only the pair that is genuinely identical.
-#
-# Usage from a testbench's run.sh:
-#
-#   harness_run_pvt_point <template> <corner> <temp> <vin>
-#
-# Requires the same exported context as harness_run_point(), plus:
-#   WORKDIR, LOG_DIR   -- deck/log output directories
-#   corner_sections()  -- sourced from sim/harness/lib/corner_sections.sh
-harness_run_pvt_point() {
-  local tmpl="$1" corner="$2" temp="$3" vin="$4"
-  local sections; sections="$(corner_sections "$corner")"
-  read -r s_mos s_res s_bjt s_dio s_mosc s_mimc <<<"$sections"
-  local corner_id; corner_id="$(printf '%s_%sc_%.2fv' "$corner" "$temp" "$vin")"
-  local deck="$WORKDIR/${corner_id}.spice"
-  local log="$LOG_DIR/${corner_id}.log"
-
-  harness_run_point "$tmpl" "$corner_id" "$deck" "$log" \
-    "DESIGN_INCLUDE=$DESIGN_INCLUDE" \
-    "MODEL_LIB=$MODEL_LIB" \
-    "LDO_NETLIST=$LDO_NETLIST" \
-    "MOS_CORNER=$s_mos" \
-    "RES_CORNER=$s_res" \
-    "BJT_CORNER=$s_bjt" \
-    "DIODE_CORNER=$s_dio" \
-    "MOSCAP_CORNER=$s_mosc" \
-    "MIMCAP_CORNER=$s_mimc" \
-    "TEMP_C=$temp" \
-    "VIN_V=$vin"
 }

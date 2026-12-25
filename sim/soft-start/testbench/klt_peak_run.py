@@ -24,12 +24,14 @@ once, after the last part (the store refuses a second mint of the same id).
 from __future__ import annotations
 
 import argparse
-import csv
-import importlib.util
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+sys.path.insert(0, str(REPO / "sim"))
+from harness.loader import load_script  # noqa: E402
+
 # klt_run.py is loaded by path under a unique name, never a bare
 # ``import klt_run``: this driver is itself loaded by filesystem path (tests,
 # other drivers), and the bare name is ambiguous across the 16 benches -- it
@@ -37,16 +39,11 @@ HERE = Path(__file__).resolve().parent
 # (issues #693/#630; enforced by sim/tests/test_sibling_import_names.py,
 # issue #700). Same rule and pattern as
 # sim/soft-start-loop-gain/testbench/sweep.py.
-_klt_run_spec = importlib.util.spec_from_file_location(
-    "soft_start_klt_run", HERE / "klt_run.py")
-kr = importlib.util.module_from_spec(_klt_run_spec)
-sys.modules["soft_start_klt_run"] = kr
-_klt_run_spec.loader.exec_module(kr)
+kr = load_script("soft_start_klt_run", HERE / "klt_run.py")
 
 kb, run_ab = kr.kb, kr.run_ab
-REPO = kr.REPO
-from harness import evidence_store as store  # noqa: E402
 from harness import tb_adapter  # noqa: E402
+from harness.klt_ab import write_summary_csv  # noqa: E402
 
 
 def measurements(n: int, tstop: str) -> list:
@@ -75,23 +72,9 @@ def main(argv=None, *, preflight=None) -> int:
     ap.add_argument("--tmax", default="2n")
     ap.add_argument("--tstop", default="400u")
     args = ap.parse_args(argv)
-    dest = tb_adapter.stage_corner_dir(REPO, "soft-start", args.record_id)
-    if (HERE.parent / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/soft-start/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    # An evidence run must be storable before any fleet time is spent (DR-0044):
-    # no broker, no `klt artifact` verb, or an unreachable broker refuses now.
-    # There is no commit-the-bytes fallback. An `--only` debug point is not
-    # evidence and needs no store.
-    if args.only is None:
-        try:
-            (preflight or store.preflight)(REPO)
-        except store.StoreError as exc:
-            print(f"EVIDENCE STORE UNAVAILABLE -- refusing to simulate: {exc}. "
-                  "Evidence bytes go to the artifact store only (sim/README.md, "
-                  '"Stored evidence"); an --only debug point needs no store.',
-                  file=sys.stderr)
-            return tb_adapter.EXIT_NOT_STORED
+    dest, refused = tb_adapter.begin_run(REPO, "soft-start", args.record_id, args.only, preflight)
+    if refused is not None:
+        return refused
     parts = [p for p in (("main", kr.MAIN, {}), ("extra", kr.EXTRA, kr.EXTRA_AXES)) if args.part in (p[0], "both")]
     owed = "" if args.part == "both" else f"--part {'extra' if args.part == 'main' else 'main'}"
     rows = []
@@ -114,41 +97,20 @@ def main(argv=None, *, preflight=None) -> int:
                                  "isup_peak_ma": None if g("isup_peak_a") is None else g("isup_peak_a") * 1e3,
                                  "dvout_max_vpms": g("dvout_max_vpms"),
                                  "status": v.get("_status"), "diagnostics": v.get("_diagnostics")})
-    path = dest / "summary.csv"
-    # Split-part runs accumulate into one staged record (issue #687): merge
-    # with any summary.csv a previous --part wrote instead of clobbering it.
-    # Rows are keyed by (dut, corner, cout, esr, rload), so re-running a part
-    # replaces its own rows; a header that disagrees with this run's fields
-    # means the staged record follows a different row schema -- refuse rather
-    # than write a mixed file.
-    key = ("dut", "corner", "cout", "esr", "rload")
-    produced = {tuple(r[k] for k in key) for r in rows}
-    fields = list(rows[0]) if rows else []
-    if path.exists():
-        with open(path, newline="") as f:
-            reader = csv.DictReader(f)
-            old_fields = list(reader.fieldnames or [])
-            old_rows = list(reader)
-        if fields and old_fields and old_fields != fields:
-            raise SystemExit(f"{path}: existing header {old_fields} does not match "
-                             f"this run's fields {fields} -- refusing to write a "
-                             "summary.csv of mixed schemas")
-        rows = [r for r in old_rows if tuple(r[k] for k in key) not in produced] + rows
-        fields = fields or old_fields
-    with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fields)
-        w.writeheader()
-        w.writerows(rows)
-    print(f"wrote {dest / 'summary.csv'}")
-    print(f"staged  : {dest} (not evidence yet)")
+    # Split-part runs accumulate into one staged record (issue #687): the
+    # shared writer merges with any summary.csv a previous --part wrote instead
+    # of clobbering it. Rows are keyed by (dut, corner, cout, esr, rload), so
+    # re-running a part replaces its own rows; this driver's schema is fixed,
+    # so a staged header that disagrees means the record follows another one --
+    # the strict check refuses it rather than write a mixed file (#1029).
+    write_summary_csv(rows, dest / "summary.csv", list(rows[0]) if rows else [],
+                      merge_key=("dut", "corner", "cout", "esr", "rload"), strict_header=True)
+    parts_note = ""
     if owed:
-        print(f"parts   : {owed} still to run for this record -- "
-              "mint only once, after the last part (the store refuses a second "
-              "mint of the same record id)")
-    print(f"mint it : python3 sim/run_store_evidence.py soft-start {args.record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    print("         (<summary.md> is the run's hand-written Markdown record, not summary.csv; "
-          f"the store commits it as sim/soft-start/corners/{args.record_id}.md)")
+        parts_note = (f"parts   : {owed} still to run for this record -- "
+                      "mint only once, after the last part (the store refuses a second "
+                      "mint of the same record id)")
+    tb_adapter.print_staged(dest, "soft-start", args.record_id, parts_note)
     return 0
 
 

@@ -45,7 +45,6 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO / "sim"))
 from harness import klt_batch as kb  # noqa: E402
-from harness import evidence_store as store  # noqa: E402
 from harness import pdk, tb_adapter  # noqa: E402
 from harness import testbench as tbmod  # noqa: E402
 from harness.corners import resolve_corners, supply_points  # noqa: E402
@@ -110,14 +109,6 @@ def write_log(path: Path, cid: str, samples: dict[int, dict]) -> None:
     path.write_text("\n".join(lines) + "\n")
 
 
-def grade(stats: dict) -> bool:
-    for key, lim in TB.checks.items():
-        x = stats.get(key)
-        if x is None or ("max" in lim and x > lim["max"]) or ("min" in lim and x < lim["min"]):
-            return False
-    return True
-
-
 def compact(report: dict) -> dict:
     """The report minus what the per-sample logs already hold.
 
@@ -145,23 +136,9 @@ def main(argv=None, *, preflight=None) -> int:
                          "simulates its own PDK tree (open_pdks c6d73a3 when this was written); the "
                          "result speaks for that revision, not the pin")
     args = ap.parse_args(argv)
-    dest = tb_adapter.stage_corner_dir(REPO, "mc-output-accuracy", args.record_id)
-    if (HERE.parent / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/mc-output-accuracy/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    # An evidence run must be storable before any fleet time is spent (DR-0044):
-    # no broker, no `klt artifact` verb, or an unreachable broker refuses now.
-    # There is no commit-the-bytes fallback. An `--only` debug point is not
-    # evidence and needs no store.
-    if args.only is None:
-        try:
-            (preflight or store.preflight)(REPO)
-        except store.StoreError as exc:
-            print(f"EVIDENCE STORE UNAVAILABLE -- refusing to simulate: {exc}. "
-                  "Evidence bytes go to the artifact store only (sim/README.md, "
-                  '"Stored evidence"); an --only debug point needs no store.',
-                  file=sys.stderr)
-            return tb_adapter.EXIT_NOT_STORED
+    dest, refused = tb_adapter.begin_run(REPO, "mc-output-accuracy", args.record_id, args.only, preflight)
+    if refused is not None:
+        return refused
     pdk.pin_klt_pdk_root()
     only = kb.only_axes(args.only)
     supplies = only.get("supplies") or supply_points(TB.nominal_supply_v, TB.supply_tolerance)
@@ -199,18 +176,14 @@ def main(argv=None, *, preflight=None) -> int:
                 if tag == "new":
                     write_log(dest / f"{cid}.log", cid, samples)
                 rows.append({"dut": tag, "corner": cid, **st, "status": "pass",
-                             "diagnostics": "", "pass": grade(st)})
+                             "diagnostics": "", "pass": tb_adapter.grade(TB, st)})
     write_summary_csv(rows, dest / "summary.csv")
     expected = len(procs) * len(only.get("temps") or TB.temperatures_c) * len(supplies)
     got = sum(1 for r in rows if r["dut"] == "new")
     if got != expected:
         print(f"ERROR: {got} of {expected} PVT points returned samples; the rest lost every sample", file=sys.stderr)
         return 1
-    print(f"staged  : {dest} (not evidence yet)")
-    print(f"mint it : python3 sim/run_store_evidence.py mc-output-accuracy {args.record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    print("         (<summary.md> is the run's hand-written Markdown record, not summary.csv; "
-          f"the store commits it as sim/mc-output-accuracy/corners/{args.record_id}.md)")
+    tb_adapter.print_staged(dest, "mc-output-accuracy", args.record_id)
     return 0
 
 

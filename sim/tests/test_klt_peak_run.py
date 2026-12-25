@@ -6,7 +6,9 @@ the run before any fleet time, a committed record id is never rewritten, both
 ``--part`` halves accumulate into one staged record minted once (and
 ``summary.csv`` accumulates both halves instead of the second clobbering the
 first, issue #687), and minting commits only the manifest, the summary and the
-``klt-report.json`` envelopes.
+``klt-report.json`` envelopes. Its sibling ``klt_run.py`` is loaded through
+``harness.loader.load_script``, so a sibling that fails to import leaves
+nothing registered under the chosen name (issue #1043).
 No PDK, ngspice, klt or fleet required; ``run_ab`` is faked.
 
     python3 -m unittest sim/tests/test_klt_peak_run.py -v
@@ -19,6 +21,7 @@ import csv
 import io
 import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -38,19 +41,13 @@ from harness.loader import load_script  # noqa: E402
 kpr = load_script(
     "ss_klt_peak_run", SIM_DIR / "soft-start" / "testbench" / "klt_peak_run.py")
 
-from harness import evidence_store as es  # noqa: E402
-from harness import tb_adapter as ta  # noqa: E402
 import driver_routing as drt  # noqa: E402
 
 
-class PeakDriverRouting(unittest.TestCase):
-    def setUp(self):
-        self.rid = "20261117-zz-peak-driver-test"
-        self.addCleanup(shutil.rmtree, ta.stage_corner_dir(REPO, "soft-start", self.rid),
-                        ignore_errors=True)
-        self.dests: list[Path] = []
-        self.stdout = io.StringIO()
-        self.stderr = io.StringIO()
+class PeakDriverRouting(drt.RoutingContract, unittest.TestCase):
+    SLUG = "soft-start"
+    RID = "20261117-zz-peak-driver-test"
+    BASE_ARGS = ("--baseline-ref", "origin/main")
 
     def _run_ab(self, factory, dut, baseline_ref, dest, repo, **kw):
         self.dests.append(Path(dest))
@@ -66,65 +63,16 @@ class PeakDriverRouting(unittest.TestCase):
                                          "_status": "pass", "_diagnostics": ""}}
         return out
 
-    def _main(self, argv, preflight):
+    def _main(self, argv, preflight, run_ab=None):
         real = kpr.run_ab
-        kpr.run_ab = self._run_ab
+        kpr.run_ab = run_ab or self._run_ab
         self.addCleanup(lambda: setattr(kpr, "run_ab", real))
         with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr):
             return kpr.main(argv, preflight=preflight)
 
-    def _staged(self) -> Path:
-        return ta.stage_corner_dir(REPO, "soft-start", self.rid)
-
-    def _committed(self) -> Path:
-        return SIM_DIR / "soft-start" / "corners" / self.rid
-
     def test_a_run_stages_under_sim_work_not_into_corners(self):
-        seen = []
-        rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main"],
-                        lambda repo: seen.append(repo))
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(seen), 1, "the store is probed once, before any fleet time")
-        staged = self._staged()
-        self.assertTrue(staged.is_dir())
-        self.assertTrue(self.dests and all(staged == d or staged in d.parents for d in self.dests),
-                        self.dests)
-        self.assertTrue((staged / "summary.csv").is_file())
-        self.assertFalse(self._committed().exists())
-        out = self.stdout.getvalue()
-        self.assertIn(f"staged  : {staged} (not evidence yet)", out)
-        self.assertIn("run_store_evidence.py", out)
-        self.assertIn("--kind corners", out)
-        self.assertIn(self.rid, out)
-
-    def test_an_unstorable_run_exits_10_before_simulating(self):
-        def refuse(repo):
-            raise es.StoreError("no artifact broker configured ($KLT_ARTIFACT_BROKER is unset)")
-
-        rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main"], refuse)
-        self.assertEqual(rc, ta.EXIT_NOT_STORED)
-        self.assertEqual(self.dests, [], "the fleet was never asked to run anything")
-        self.assertFalse(self._staged().exists())
-        self.assertFalse(self._committed().exists())
-        self.assertIn("EVIDENCE STORE UNAVAILABLE", self.stderr.getvalue())
-
-    def test_an_only_debug_point_needs_no_store(self):
-        def explode(repo):
-            raise AssertionError("--only must not probe the store")
-
-        rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main",
-                         "--only", "tt,27,3.30"], explode)
-        self.assertEqual(rc, 0)
-        self.assertTrue(self._staged().is_dir())
-
-    def test_a_record_id_already_committed_is_refused(self):
-        existing = sorted(p for p in (SIM_DIR / "soft-start" / "corners").iterdir()
-                          if p.is_dir())[0].name
-        with self.assertRaises(SystemExit) as cm:
-            self._main(["--record-id", existing, "--baseline-ref", "origin/main"],
-                       lambda repo: None)
-        self.assertIn("append-only", str(cm.exception))
-        self.assertEqual(self.dests, [])
+        super().test_a_run_stages_under_sim_work_not_into_corners()
+        self.assertTrue((self._staged() / "summary.csv").is_file())
 
     def test_one_part_names_the_other_and_mints_once_after_both(self):
         rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main",
@@ -142,8 +90,7 @@ class PeakDriverRouting(unittest.TestCase):
         # Both parts live in the same staged record; one mint commits both.
         self.assertTrue((staged / "main" / "new" / "klt-report.json").is_file())
         self.assertTrue((staged / "extra" / "new" / "klt-report.json").is_file())
-        rc2, root, committed = drt.mint("soft-start", self.rid, staged)
-        self.assertEqual(rc2, 0)
+        committed, _ = drt.assert_corners_mint(self, "soft-start", self.rid, staged)
         self.assertEqual(committed, sorted([
             f"manifests/artifacts/soft-start-{self.rid}.manifest.json",
             f"sim/soft-start/corners/{self.rid}.md",
@@ -152,7 +99,6 @@ class PeakDriverRouting(unittest.TestCase):
             f"sim/soft-start/corners/{self.rid}/main/baseline/klt-report.json",
             f"sim/soft-start/corners/{self.rid}/main/new/klt-report.json",
         ]))
-        self.assertEqual(drt.check_manifests(root), 0)
         # summary.csv holds both halves (issue #687): MAIN contributes 2 rows
         # (2 duts x its single config), EXTRA 10 (2 duts x 5 configs).
         with open(staged / "summary.csv", newline="") as f:
@@ -194,6 +140,68 @@ class PeakDriverRouting(unittest.TestCase):
         self.assertIn("does not match", str(cm.exception))
         self.assertEqual(path.read_text(), stale,
                          "a summary.csv of mixed schemas was written")
+
+    def test_summary_header_keeps_the_drivers_field_order_across_parts(self):
+        # This driver's schema is fixed, so its summary header is its own field
+        # order -- never the shared writer's sorted default (#1029).
+        for part in ("main", "extra"):
+            rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main",
+                             "--part", part], lambda repo: None)
+            self.assertEqual(rc, 0)
+        with open(self._staged() / "summary.csv", newline="") as f:
+            fields = list(csv.DictReader(f).fieldnames or [])
+        self.assertEqual(fields, ["dut", "corner", "cout", "esr", "rload", "icap_peak_ma",
+                                  "t_icap_peak_us", "isup_peak_ma", "dvout_max_vpms",
+                                  "status", "diagnostics"])
+
+    def test_a_part_with_no_rows_leaves_the_staged_summary_as_is(self):
+        # A part whose runs produced nothing brings no fields: the staged
+        # header and rows survive verbatim (#1029).
+        rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main",
+                         "--part", "main"], lambda repo: None)
+        self.assertEqual(rc, 0)
+        path = self._staged() / "summary.csv"
+        before = path.read_bytes()
+        rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main",
+                         "--part", "extra"], lambda repo: None,
+                        run_ab=lambda *a, **kw: {"new": {}, "baseline": {}})
+        self.assertEqual(rc, 0)
+        self.assertEqual(path.read_bytes(), before)
+
+
+class PeakDriverSiblingLoad(unittest.TestCase):
+    """The driver loads ``klt_run.py`` through ``harness.loader.load_script``
+    under its chosen name ``soft_start_klt_run`` (issue #1043): a sibling that
+    raises while being imported propagates the error and leaves nothing
+    registered under that name."""
+
+    def test_a_failed_sibling_load_leaves_no_stale_module_entry(self):
+        chosen = "soft_start_klt_run"
+        prior = sys.modules.get(chosen)
+        path_before = list(sys.path)
+
+        def restore():
+            sys.path[:] = path_before
+            sys.modules.pop("ss_klt_peak_run_scratch", None)
+            if prior is None:
+                sys.modules.pop(chosen, None)
+            else:
+                sys.modules[chosen] = prior
+
+        self.addCleanup(restore)
+        with tempfile.TemporaryDirectory() as tmp:
+            tb = Path(tmp) / "sim" / "soft-start" / "testbench"
+            tb.mkdir(parents=True)
+            shutil.copy(SIM_DIR / "soft-start" / "testbench" / "klt_peak_run.py",
+                        tb / "klt_peak_run.py")
+            (tb / "klt_run.py").write_text(
+                "raise RuntimeError('boom during sibling exec')\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as caught:
+                load_script("ss_klt_peak_run_scratch", tb / "klt_peak_run.py")
+            self.assertIn("boom during sibling exec", str(caught.exception))
+        stale = sys.modules.get(chosen)
+        self.assertIsNone(stale,
+                          "a failed sibling load left a half-initialized module registered")
 
 
 if __name__ == "__main__":

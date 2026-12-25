@@ -42,7 +42,9 @@ from harness.loop_margin import (  # noqa: E402
     VOUT_TOL_FRAC,
     fmt_esr,
     fmt_uf,
+    gm_str,
 )
+from harness.record_compare import fmt  # noqa: E402
 from harness.report import parse_row_fields as _harness_parse_row_fields  # noqa: E402
 
 VREF_V = 1.2                          # the deck's reference source
@@ -85,15 +87,21 @@ PHASES: dict[str, dict] = {
             "The hand-over points under sim/loop-stability's own load model "
             "(ideal DC current sink, infinite small-signal impedance -- the "
             "conservative choice), so these margins are directly comparable "
-            "with its records. 1.8 V is added here as a margin past `VREF` "
-            "where `Binj_ss`'s injection has fully decayed away in BOTH "
-            "variants (see the DC transfer in the record) -- pre-#231, when "
-            "`device` was the post-#195 device-level chain, this was the "
-            "point where specifically that chain's decay finished, later "
-            "than the ideal source's at 1.25 V; post-#231 both variants "
-            "release at the same `V(SSR)` and 1.8 V is kept only as a "
-            "conservative check that neither variant's injection has crept "
-            "back up"
+            "with its records. 1.8 V (`VREF` + 600 mV) is added here as a "
+            "sampled operating point: where an element's injection has "
+            "decayed away is a measured property of the netlist and of the "
+            "record that produced it, not something the choice of 1.8 V "
+            "asserts. In "
+            "`sim/soft-start-loop-gain/records/20260910-015601-2387ece.md` "
+            "(measured before #231, when `device` was the post-#195 "
+            "device-level chain) `I_inj` falls below 50 nA and stays there "
+            "at `V(SSR)` = 1.200 V in every corner for `binj`, the ideal "
+            "`Binj_ss` source, and at 1.250 V to 2.300 V -- never, in 2 of "
+            "63 corners -- for that record's `device` chain. Those "
+            "thresholds belong to that record and those two netlists. That "
+            "record predates the cascoded output mirror `device` has "
+            "carried since #246, so nothing it measured describes that "
+            "element"
         ),
     },
     # The settled state, with SSR not pinned at all: electrically the
@@ -178,9 +186,7 @@ SSR_POINT_LABEL = {
     0.6: "(a2) mid-ramp",
     1.15: "(b) VREF - 50 mV, just before the ideal element's hand-over",
     1.25: "(c) VREF + 50 mV, just after the ideal element's hand-over",
-    1.8: "(d) VREF + 600 mV, a conservative margin past BOTH variants' "
-         "hand-over (pre-#231 this was specifically past the device-level "
-         "chain's own, later, hand-over -- see `PHASES['sink']['why']`)",
+    1.8: "(d) VREF + 600 mV, a sampled operating point",
 }
 
 # --- landing rule -----------------------------------------------------------
@@ -219,6 +225,26 @@ VOUT_CEIL_V = VOUT_NOM_V + 0.18
 XCHECK_PM_TOL_DEG = 2.0
 XCHECK_GM_TOL_DB = 1.0
 XCHECK_F0_TOL_FRAC = 0.02
+XCHECK_MISMATCH_SHOWN = 6
+
+
+def gm_crossing_mismatch(anchor_gm: float, ref_gm: float) -> bool:
+    """Do the two sweeps disagree about whether the loop reaches -180 deg in band?
+
+    A gain margin of ``inf`` is a sweep saying it found no -180 deg crossing
+    in band (``Row.gm_db``). Two of those agree, which is why
+    ``record_compare.delta`` makes them 0 dB apart; one of those against a
+    finite margin is a different loop, with no dB delta at all (``delta``
+    returns ``None``), so the anchor cross-check carries the pair as a
+    mismatch rather than dropping it from the comparison (issue #900).
+    """
+    return math.isinf(anchor_gm) != math.isinf(ref_gm)
+
+
+def gm_mismatch_at(r: Row, ref_gm: float) -> str:
+    """One crossing mismatch, named by the coordinates the record uses."""
+    return (f"`{r.corner_id}` / {r.cfg_id} -- this record {gm_str(r)} dB, "
+            f"that one {fmt(ref_gm)} dB")
 
 # ---------------------------------------------------------------------------
 # one measured point
@@ -319,23 +345,15 @@ def parse_row_fields(line: str) -> dict[str, str]:
 # --- the DC hand-over transfer's value types --------------------------------
 HOV_FIELDS = ("ssr_cmd", "ssr_v", "fb_v", "vout_v", "pg_v", "erramp_v", "isup_a")
 
-# RETIRED (issue #239): this set used to have an optional `gmsum_v` field,
-# read only for the `device` variant's `GMSUM` mirror node -- the post-#195
-# device-level Mgm* transconductor chain issue #231 reverted. There is
-# nothing left in `ldo_softstart` to name: an actual PDK run
-# (`./sim/soft-start-loop-gain/testbench/sweep.py --variants device`,
-# tt/27C/3.3V) confirmed ngspice does NOT hard-error on the resulting
-# `.let gmsum_dc = v(xdut.xsoftstart.gmsum)` against the undefined node --
-# it prints a per-point `Error: RHS "v(...)" invalid` / `Error: &gmsum_dc: no
-# such variable.` to the deck's own log (94 times over the 97-point sweep),
-# exits 0, and the echoed field silently comes out empty (`gmsum_v=` with no
-# value), which `_f()` then folds into `None` -- i.e. this bug was BOTH
-# non-fatal AND invisible in the record, the same "floating/NaN, not a hard
-# failure" shape issue #234 found for the margin deck's `acshort-gmsum` row.
-# `sim/harness/runner.py`'s `FATAL_LOG_PATTERNS` also does not catch it: it
-# matches "no such vector", not ngspice's actual wording here, "no such
-# variable" -- see issue #239's follow-up for that harness-wide gap. `GMSUM`
-# is not referenced anywhere below any more.
+# No `gmsum_v` field, deliberately. `GMSUM` is a node of the `device`
+# variant again since #246 -- the gate of `XMgmc_ss` in
+# `design/netlist/ldo_softstart.spice` -- but `binj` (the ideal `Binj_ss`
+# source, frozen at bfc4a0a) has no such node, and one `HOV` line serves
+# both variants, so a device-specific probe cannot be in it. Its retirement
+# (#239) followed a `v(...)` against a node the netlist lacked: ngspice
+# exited 0 with the field empty rather than failing. The harness now
+# recognizes that diagnostic (`sim/harness/runner.py`,
+# `_UNDEFINED_VECTOR_LET_RE`); the field stays out for the reason above.
 
 
 def parse_hov_fields(line: str) -> dict[str, str]:

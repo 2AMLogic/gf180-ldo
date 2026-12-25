@@ -27,9 +27,7 @@ sim/
 
   <experiment-slug>/        one per claim under test -- see sim/README.md
     testbench/              tb.json + netlist fragment      <- you write these
-    netlist-snapshots/      frozen netlist per record       <- the harness writes these
-    corners/<record-id>/    raw <corner-id>.log per PVT point
-    records/<record-id>.md  append-only summary record
+    records/<record-id>.md  append-only summary record     <- a run writes this
 ```
 
 ## Quick start
@@ -68,8 +66,11 @@ If nothing is found the runner exits 3 with install instructions rather than
 producing a misleading result. `sim/run_corners.py --print-env` emits the
 resolved paths as shell exports; `source sim/env.sh` applies them so that an
 interactive ngspice or xschem session uses the identical PDK. `design/xschemrc`
-(once #8 lands schematic entry) must resolve the PDK the same way, so xschem
-and the corner runner never disagree about which install is in use.
+does not repeat the search: `design/netlist.py` resolves the PDK through
+`harness.pdk.find_pdk()` and exports `GF180_PDK_PATH`, `PDK_ROOT` and `PDK`
+in the environment xschem runs with, so xschem and the corner runner never
+disagree about which install is in use (`design/README.md`, "Exporting the
+netlist").
 
 ## The PVT grid
 
@@ -298,9 +299,27 @@ insensitive to the sweep's or the multi-instance deck's own initial bias:
 
 ```spice
 Vilc ILC 0 DC 1m
-Bload VOUT NLOAD I = 'v(ilc) * 0.5 * (1 + tanh((v(vout) - 0.2) / 0.05))'
+@BLOAD@
 Vlmeas NLOAD 0 DC 0
 ```
+
+`@BLOAD@` is a hole, not text a deck types: `sim/harness/load_sink.py` is the
+one definition of the `Bload` card (#637), and every consumer of a deck
+fragment fills it (`Testbench.fragment_text()`; the quiescent-current
+`klt_body.spice` through `load_sink.render`). Rendered, it is
+
+```spice
+Bload VOUT NLOAD I = 'v(ilc) * 0.5 * (1 + tanh((v(vout) - 0.2) / 0.05))'
+```
+
+The variants are tokens, not retyped expressions: `@BLOAD_VIN_GATED@` adds the
+supply gate `0.5 * (1 + tanh((v(vin) - 2.0) / 0.05))` (#478; only
+`psrr-vs-freq-50ma` uses it), and `@BLOAD_FULL@` is the
+`Bload_full VOUT_FULL NLOAD_FULL` instance of the three-instance
+quiescent-current deck. Parameters live in `load_sink.bload()`: element-name
+suffix, `vout`/`nload` node names, and `supply_gate` (the opt-in supply node).
+Putting the gate on another bench is a token rename in its deck plus its own
+PVT evidence; `sim/tests/test_load_sink.py` pins the rendered text.
 
 - `Vilc` carries the *commanded* load current as a voltage (1 V == 1 A) —
   a control node only, so a `.dc`/`.tran` sweep of the load can drive it
@@ -541,28 +560,45 @@ points (including every `corners: ["full"]` manifest, and every mandated
 81-point matrix) waives nothing and is graded exactly as the table above says.
 
 This is what makes single-point invocations usable — `sim/selftest.sh --quick`,
-the one-point `startup` smoke in `.github/workflows/ci.yml`, and ad-hoc
+the one-point `startup` smoke in `.github/workflows/pvt-smoke.yml`, and ad-hoc
 debugging runs like DR-0019's `--corners ff --temps 125 --supply 3.63
 --supply-tol 0`. Their verdict covers the per-point bounds only; read it as
 "every bound held", never as "PVT plumbing is proven to move".
 
 ## What a run writes
 
-One run mints one `<record-id>` (`<YYYYMMDD>-<HHMMSS>-<short-git-sha>`) and
-writes, under `sim/<experiment-slug>/`:
+One run mints one `<record-id>` (`<YYYYMMDD>-<HHMMSS>-<short-git-sha>`). Two
+files reach the repo
+([DR-0041](../../spec/decision-records/DR-0041-new-evidence-bytes-go-to-the-artifact-store-git-keeps-manifests.md);
+`sim/README.md`, "Stored evidence", is the full convention):
 
 | Path | Contents |
 |---|---|
 | `records/<record-id>.md` | the append-only summary record (the fields from `sim/README.md`, including the LDO-specific Operating conditions field, plus an Environment section with PDK / ngspice / harness / git provenance and the per-corner model sections) |
-| `netlist-snapshots/<record-id>.spice` | verbatim frozen copy of the testbench fragment, with its sha256 |
+| `manifests/artifacts/<experiment-slug>-<record-id>.manifest.json` | one entry per stored file below: `sha256`, `size`, `kind`, `producer`, its `artifact:<key>` `uri` and the logical `name` the file would have had under `sim/` |
+
+The netlist snapshot and the raw logs are not committed. The run stages them,
+in the repo's relative layout, under the git-ignored
+`sim/.work/.stage/<experiment-slug>/sim/<experiment-slug>/` and stores them
+through `klt artifact put` (`harness/evidence_store.py`):
+
+| Name | Contents |
+|---|---|
+| `netlist-snapshots/<record-id>.spice` | frozen copy of the testbench fragment as ngspice saw it (`@BLOAD@` sink holes filled), with two labelled sha256 lines: `committed` (the fragment file on disk) and `rendered` (the exact bytes printed beneath the header) |
 | `corners/<record-id>/<corner-id>.log` | raw ngspice output, one file per PVT point |
+
+Those two paths are manifest `name`s, not files in the repo. To re-hash each
+through the broker, run `klt artifact verify <manifest>`. Evidence already
+committed under `netlist-snapshots/` and `corners/` is not moved, and other
+record kinds still commit some files there; `sim/README.md`, "Stored
+evidence", says which.
 
 Nothing is ever overwritten: the runner refuses to write over an existing
 record or snapshot, and mints a later record-id if one is somehow already
 taken. Corrections and re-runs get a new record-id and reference the prior one
 with `--supersedes <record-id>`. Do not edit or delete anything under
-`records/`, `netlist-snapshots/` or `corners/` — see the append-only rule in
-`sim/README.md`.
+`records/`, `netlist-snapshots/` or `corners/`, or a manifest under
+`manifests/artifacts/` — see the append-only rule in `sim/README.md`.
 
 A run taken against a dirty working tree says so in the record's **Netlist
 provenance** field and is not citable as a clean-tree result. Git state is
@@ -571,7 +607,8 @@ into the tracked tree, which would otherwise always self-report as dirty).
 
 Exit codes: `0` pass · `1` a check failed · `2` a simulation failed or did not
 converge · `3` environment problem (no ngspice, no PDK, bad manifest,
-unjustified PVT subset).
+unjustified PVT subset) · `10` the evidence store refused the run, before
+simulating or at the put: nothing is committed and the staged bytes are kept.
 
 ### DC solve path attribution (#301)
 
@@ -624,16 +661,3 @@ part of the plumbing:
 Run it directly, or via `bash sim/selftest.sh` which also runs the unit tests
 first and skips (rather than fails) the end-to-end stage when the PDK/ngspice
 are not installed.
-
-## xschem
-
-Schematic entry (`design/`, `design/xschemrc`) has not landed yet — see #8.
-When it does, its `xschemrc` should resolve the PDK by this same order (env
-var → `PDK_ROOT`/`PDK` → the usual install prefixes, ciel first) so that
-xschem and this harness never disagree about which install is in use; compare
-`sim/run_corners.py --print-env` against the path xschem reports if they ever
-seem to drift apart. `sim/env.sh` exports the harness's resolved PDK to any
-shell so an interactive ngspice/xschem session sees the identical install.
-
-Note: xschem itself is not required to run any of the above; the corner
-runner only needs ngspice and the PDK.

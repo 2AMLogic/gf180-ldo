@@ -255,7 +255,7 @@ class CellSpecTests(unittest.TestCase):
 
     def test_the_extracted_netlist_is_not_collapsed_before_comparing(self):
         """Otherwise the compare cannot tell 18 units from one long strip."""
-        self.assertFalse(drclvs.DIVIDER_SPEC.simplify_extracted)
+        self.assertFalse(drclvs.DIVIDER_SPEC.lvs_combine_devices)
 
     def test_importing_drclvs_does_not_load_the_divider_modules(self):
         """The note is derived only when --record asks for it, not at import.

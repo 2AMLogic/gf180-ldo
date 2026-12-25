@@ -408,10 +408,11 @@ the same way as `ngspice binary sha256` and `Host`:
   transient that follows. This applies on every code path that drives
   ngspice in this repo: `run_point()` and `run_ngspice_deck()` (#310), and
   the standalone bash driver `sim/harness/lib/run_point.sh`'s
-  `harness_run_point()` plus `sim/devchar/lib/devchar.sh`'s `dc_run()`
-  (#317) — the latter two shell out to the same
-  `_ladder_exhaustion_lines()` / `_runs_transient_analysis()` rather than
-  keeping their own copy, so all four call sites cannot drift apart.
+  `harness_run_point()` (#317), which `sim/devchar/lib/devchar.sh`'s
+  `dc_run()` delegates to as well (#966) — so the shell side has one
+  implementation, and it shells out to the same
+  `_ladder_exhaustion_lines()` / `_runs_transient_analysis()` as the Python
+  side rather than keeping its own copy; no call site can drift apart.
 
 Implementation: `sim.harness.runner.classify_dc_path()` classifies one
 corner's combined ngspice stdout+stderr; `sim.harness.report.dc_path_census()`
@@ -422,9 +423,9 @@ testbenches with their own driver (`sim/loop-stability`,
 what `run_ngspice_deck()` already returns; none does yet. `dc_path` census
 reporting is `run_point()`/`run_ngspice_deck()`-specific (#301) and is not
 part of what the bash driver's ladder-exhaustion *gate* needed to port —
-`sim/harness/lib/run_point.sh` and `sim/devchar/lib/devchar.sh` fail a
-corner outright the same way, they just do not also classify/census the
-rung for corners that pass.
+`sim/harness/lib/run_point.sh` (which `sim/devchar/lib/devchar.sh`'s
+`dc_run()` also runs through) fails a corner outright the same way, it just
+does not also classify/census the rung for corners that pass.
 
 ## Records measured under open_pdks `c6d73a3` are superseded as PDK evidence (#428 / #430)
 
@@ -523,22 +524,15 @@ netlist snapshot, graded with `report.evaluate_checks`, and writes the
 old-vs-new table against the newest earlier record (a *Reading* is written by
 hand).
 
-| bench | driver | latest record at `f6eeac7` (batch) | verdict |
-|---|---|---|---|
-| `dropout-vs-load` | `testbench/klt_run.py` | `20261021-031411-06b3540` | PASS, 27/27 (#472) |
-| `line-regulation` | `testbench/klt_run.py` | `20261021-032652-06b3540` | FAIL, 26/27 (`ff_125c_3.30v`, DR-0039, #302) |
-| `load-regulation` | `testbench/klt_run.py` | `20261021-031815-06b3540` | PASS, 81/81 (#472) |
-| `amp-openloop` | `testbench/klt_run.py` | `20261021-023703-7d3b2a0` | PASS, 81/81 |
-| `psrr-dc` | `testbench/klt_run.py` | `20261021-023703-7d3b2a0` | PASS, 81/81 |
-| `psrr-vs-freq` | `testbench/klt_run.py` | `20261021-023703-7d3b2a0` | FAIL, 42/45 (DR-0031, #302) |
-| `psrr-vs-freq-50ma` | `testbench/klt_run.py` | `20261021-034534-0165a0b` | FAIL, 42/45 (DR-0031, #302; `ss_-40c_2.97v` physical since the supply-gated sink, #478) |
-| `load-transient` | `testbench/klt_run.py` | `20261021-pdk-f6eeac7-tran` | FAIL, 73/81 (peak excursion; the DR-0037 DUT, not the pin, #483) |
-| `startup` | `testbench/klt_run.py` | `20261021-pdk-f6eeac7-startup` | PASS, 81/81 (41 points carry a `Dynamic gmin stepping failed` warning) |
-| `mc-output-accuracy` | `testbench/klt_run.py` | `20261021-pdk-f6eeac7-mc` | FAIL, 0/45 (`divider_exact_uv`; the DR-0037 DUT, not the pin, #484) |
+For benches used to grade the ratified specifications, [the characterization
+report](CHARACTERIZATION.md) lists the cited record ID, verdict and freshness,
+and CI verifies the report by regenerating it with
+[`sim/build_characterization_report.py`](build_characterization_report.py).
 
-For these three, running the same request on the image's `c6d73a3` and on the
-staged `f6eeac7` gave a byte-identical `summary.csv`: the PDK revision alone
-moved no number. The first re-qualification's failures reproduced in a
+For the three sweeps #472 changed (`dropout-vs-load`, `line-regulation` and
+`load-regulation`), running the same request on the image's `c6d73a3` and on
+the staged `f6eeac7` gave a byte-identical `summary.csv`: the PDK revision
+alone moved no number. The first re-qualification's failures reproduced in a
 single-corner local run; #472 traced them to the sweep path landing on a second
 DC root (pass device off) and changed the three sweeps (dropout Vin rising;
 load current in 7 mA steps, Vsup outer in `line-regulation`) without moving a

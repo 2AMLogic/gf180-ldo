@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression tests for harness_run_point()'s DC-continuation-ladder-
+# Regression tests for PVT corner naming and the DC-continuation-ladder
 # exhaustion gate (issue #310's pseudo-transient `op` rung check,
 # propagated to this standalone-bench driver by issue #317).
 #
@@ -11,7 +11,7 @@
 # sim/current-limit/corners/20260816-080440-8e105a0/ff_-40c_3.63v.log --
 # append-only, not read by this script, just cited for provenance). Wired
 # into sim/selftest.sh's unit-test stage so CI exercises it on every
-# push/PR without a PDK, mirroring sim/tests/test_harness.py's
+# push/PR without a PDK, mirroring sim/tests/test_runner.py's
 # RunPointLadderGateTests / RunNgspiceDeckLadderGateTests (issue #310).
 #
 # Deliberately does NOT hand-port the ladder-exhaustion / transient-
@@ -27,7 +27,7 @@ set -uo pipefail   # deliberately NOT -e: several cases assert a non-zero
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d)" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 
 FAILURES=0
@@ -157,8 +157,8 @@ else
 fi
 
 # --- T5: the same failure via the REAL xargs fan-out shape -----------------
-# The three PVT-sweep callers (current-limit, enable-shutdown, soft-start)
-# never call harness_run_point() in-process -- they run it inside
+# The PVT-sweep caller (soft-start) never calls harness_run_point()
+# in-process -- it runs it inside
 # `xargs -P "$JOBS" -I{} bash -c 'run_point $0'`, a fresh bash process per
 # point that only inherits *exported* functions/variables. This gate's own
 # state (the repo-root lookup, and the helper function that shells out to
@@ -179,9 +179,45 @@ else
   not_ok "T5: the gate fires across the real xargs/bash -c fan-out boundary (rc=$xargs_rc, stderr: $(cat "$WORK/t5.err"))"
 fi
 
+# --- harness_format_corner_id(): canonical temperature spelling (#888) -----
+# Equivalent spellings of one temperature must yield one corner_id, and an
+# invalid temperature must fail with nothing on stdout.
+check_corner_id() {
+  local temp="$1" expected="$2" out
+  if out="$(harness_format_corner_id tt "$temp" 3.3)" && [[ "$out" == "$expected" ]]; then
+    ok "corner_id for temp $temp is $expected"
+  else
+    not_ok "corner_id for temp $temp expected $expected (out=$out)"
+  fi
+}
+check_corner_id 27 tt_27c_3.30v
+check_corner_id 27.0 tt_27c_3.30v
+check_corner_id -0.0 tt_0c_3.30v
+check_corner_id 27.123456 tt_27.123456c_3.30v
+
+if out="$(harness_format_corner_id tt invalid 3.3 2>/dev/null)"; then
+  not_ok "invalid temperature produced a corner_id (out=$out)"
+elif [[ -n "$out" ]]; then
+  not_ok "invalid temperature failed but wrote to stdout (out=$out)"
+else
+  ok "invalid temperature fails with no corner_id on stdout"
+fi
+
+# The soft-start driver calls harness_format_corner_id inside
+# `xargs ... bash -c`, so the function must survive the subshell boundary.
+# run_point.sh self-exports it (`export -f harness_format_corner_id`) when
+# sourced; deliberately do NOT re-export it here, or the test would mask
+# removal of that self-export.
+xargs_out="$(printf 'x\n' | xargs -P1 -I{} bash -c 'harness_format_corner_id tt 27.0 3.3' 2>/dev/null)"
+if [[ "$xargs_out" == "tt_27c_3.30v" ]]; then
+  ok "harness_format_corner_id works across the xargs/bash -c boundary"
+else
+  not_ok "harness_format_corner_id across xargs/bash -c (out=$xargs_out)"
+fi
+
 echo
 if [ "$FAILURES" -eq 0 ]; then
-  echo "PASS: sim/harness/lib/test_run_point.sh (5/5)"
+  echo "PASS: sim/harness/lib/test_run_point.sh"
   exit 0
 else
   echo "FAIL: sim/harness/lib/test_run_point.sh ($FAILURES failing)"

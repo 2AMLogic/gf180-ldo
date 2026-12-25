@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for sim/harness/tb_adapter.py. No PDK, ngspice or klt required.
 
+Issue #975 moved the record staging / refusal suites out of here into
+``test_record_staging.py``, with the ``record_staging.py`` sibling they
+cover; this file keeps the ``tb.json`` -> request translation.
+
     python3 -m unittest sim/tests/test_tb_adapter.py -v
 """
 
@@ -8,11 +12,9 @@ from __future__ import annotations
 
 import dataclasses
 import sys
-import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
@@ -20,7 +22,6 @@ sys.path.insert(0, str(SIM_DIR))
 from harness import klt_batch as kb  # noqa: E402
 from harness import tb_adapter as ta  # noqa: E402
 from harness import testbench  # noqa: E402
-from harness.loader import load_script  # noqa: E402
 
 REPO = SIM_DIR.parent
 DUT = SIM_DIR.parent / "design" / "netlist" / "ldo_core.spice"
@@ -62,7 +63,9 @@ class SupplyWaveform(unittest.TestCase):
                                   timeout_s=1700, batch={"max_units_per_job": 2})
         req = job.request()
         self.assertEqual(req["options"]["timeout_s"], 1700)
-        self.assertEqual(req["batch"], {"max_units_per_job": 2})
+        # A shard-only batch mapping still inherits the harness's 600 s
+        # capacity-wait default (issue #610).
+        self.assertEqual(req["batch"], {"max_units_per_job": 2, "capacity_wait_s": 600})
 
 
 class ParamOverride(unittest.TestCase):
@@ -113,29 +116,6 @@ class ParamOverride(unittest.TestCase):
         self.assertEqual(tb.checks["recovery18_us"]["max"], 20.0)
 
 
-class SplitAnalyses(unittest.TestCase):
-    def test_single_supply_sweep_and_meas_cards(self):
-        analysis, cards = ta.split_analyses(
-            ["dc Vsup 2.20 1.75 -0.005", "meas dc vin_knee_v WHEN v(vout)=1.764 FALL=1"]
-        )
-        self.assertEqual(analysis, {"kind": "dc", "args": "Vsup 2.20 1.75 -0.005"})
-        self.assertEqual(cards, [{"name": "vin_knee_v",
-                                  "spice": ".meas dc vin_knee_v WHEN v(vout)=1.764 FALL=1"}])
-
-    def test_nested_sweep_keeps_both_source_triples(self):
-        analysis, cards = ta.split_analyses(["dc Vsup 2.97 3.63 0.66 Vilc 1m 50m 49m"])
-        self.assertEqual(analysis["args"], "Vsup 2.97 3.63 0.66 Vilc 1m 50m 49m")
-        self.assertEqual(cards, [])
-
-    def test_chained_analyses_are_refused(self):
-        with self.assertRaises(ta.UnsupportedTb):
-            ta.split_analyses(["op", "ac dec 10 1 1e6"])
-
-    def test_no_analysis_is_refused(self):
-        with self.assertRaises(ta.UnsupportedTb):
-            ta.split_analyses(["meas dc x FIND v(a) AT=1"])
-
-
 class MapExpr(unittest.TestCase):
     def test_m_reference_to_a_measurement_is_bare(self):
         self.assertEqual(
@@ -155,6 +135,49 @@ class MapExpr(unittest.TestCase):
 
 
 class Measurements(unittest.TestCase):
+    def _single(self, analyses):
+        """``dropout-vs-load`` re-declared with ``analyses``: nothing measured, no spec rows."""
+        return dataclasses.replace(_tb("dropout-vs-load"), analyses=tuple(analyses), measure={}, spec_rows={})
+
+    def test_single_supply_sweep_and_meas_cards(self):
+        analysis, specs = ta.measurements(
+            self._single(["dc Vsup 2.20 1.75 -0.005", "meas dc vin_knee_v WHEN v(vout)=1.764 FALL=1"]))
+        self.assertEqual(analysis, {"kind": "dc", "args": "Vsup 2.20 1.75 -0.005"})
+        self.assertEqual(specs, [{"name": "vin_knee_v",
+                                  "spice": ".meas dc vin_knee_v WHEN v(vout)=1.764 FALL=1"}])
+
+    def test_nested_sweep_keeps_both_source_triples(self):
+        analysis, specs = ta.measurements(self._single(["dc Vsup 2.97 3.63 0.66 Vilc 1m 50m 49m"]))
+        self.assertEqual(analysis["args"], "Vsup 2.97 3.63 0.66 Vilc 1m 50m 49m")
+        self.assertEqual(specs, [])
+
+    def test_chained_analyses_are_refused(self):
+        with self.assertRaises(ta.UnsupportedTb):
+            ta.measurements(self._single(["op", "ac dec 10 1 1e6"]))
+
+    def test_two_analyses_are_refused_when_only_one_is_measured(self):
+        tb = dataclasses.replace(_tb("amp-openloop"), analyses=("op", "ac dec 40 0.1 1e9"),
+                                 measure={"gain": "ac1.v(vg1)"})
+        (state,), _ = ta.states(tb)
+        self.assertEqual(state.name, "ac1")
+        with self.assertRaises(ta.UnsupportedTb):
+            ta.measurements(tb)
+
+    def test_no_analysis_is_refused(self):
+        with self.assertRaises(ta.UnsupportedTb):
+            ta.measurements(self._single([]))
+
+    def test_a_set_line_is_refused(self):
+        with self.assertRaises(ta.UnsupportedTb):
+            ta.measurements(self._single(["set units=degrees", "ac dec 10 1 1e6"]))
+
+    def test_a_card_without_its_own_analysis_is_refused(self):
+        for analyses in (["meas dc x FIND v(a) AT=1"], ["ac dec 10 1 1e6", "meas dc x FIND v(a) AT=1"]):
+            with self.subTest(analyses=analyses):
+                with self.assertRaises(ta.UnsupportedTb) as cm:
+                    ta.measurements(self._single(analyses))
+                self.assertIn("precedes any", str(cm.exception))
+
     def test_dropout_derives_from_meas_cards_via_param(self):
         _, specs = ta.measurements(_tb("dropout-vs-load"))
         by = {s["name"]: s for s in specs}
@@ -198,6 +221,36 @@ class Measurements(unittest.TestCase):
             _, specs = ta.measurements(tb)
             self.assertTrue(set(tb.measure) <= {s["name"] for s in specs}, slug)
 
+    def _gain_card(self, expr: str) -> testbench.Testbench:
+        """The amplifier bench reduced to its ``ac`` gain card and one ``measure`` entry."""
+        return dataclasses.replace(
+            _tb("amp-openloop"),
+            analyses=("ac dec 40 0.1 1e9", "meas ac a0_db find vdb(vg1) at=0.1"),
+            measure={"a0_db": expr},
+        )
+
+    def test_a_card_referenced_under_its_own_name_is_emitted_once(self):
+        card = {"name": "a0_db", "spice": ".meas ac a0_db find vdb(vg1) at=0.1"}
+        for expr in ("a0_db", "ac1.a0_db"):
+            with self.subTest(expr=expr):
+                tb = self._gain_card(expr)
+                _, specs = ta.measurements(tb)
+                (state,), _ = ta.states(tb)
+                self.assertEqual(specs, [card])
+                self.assertEqual(state.specs, [card])
+
+    def test_a_self_reference_is_refused_even_when_a_card_has_the_same_name(self):
+        for expr in ("m_a0_db", "ac1.m_a0_db"):
+            tb = self._gain_card(expr)
+            for adapter in (ta.measurements, ta.states):
+                with self.subTest(expr=expr, adapter=adapter.__name__), self.assertRaises(ta.UnsupportedTb):
+                    adapter(tb)
+
+    def test_a_card_name_reused_for_another_expression_is_refused(self):
+        for expr in ("ac1.a0_db + 1", "ac1.g1k_db"):
+            with self.assertRaises(ta.UnsupportedTb) as cm:
+                ta.measurements(self._gain_card(expr))
+            self.assertIn("measure 'a0_db' reuses the name of a .meas card in ac1", str(cm.exception), expr)
 
 class JobGrid(unittest.TestCase):
     def test_grid_sizes_match_the_local_records(self):
@@ -480,102 +533,6 @@ class StagedOutput(unittest.TestCase):
         self.assertIn("append-only", str(cm.exception))
 
 
-class RefuseProtectedOut(unittest.TestCase):
-    """Issue #686: the shared append-only output guard beside
-    ``stage_corner_dir``. Every driver that accepts a caller-chosen output
-    path refuses one resolving inside the protected trees -- including a
-    tree that does not exist yet and a ``..`` route that lands inside one --
-    while scratch (the staging default or a path outside the repo) is still
-    honoured."""
-
-    def test_protected_prefixes_are_derived_not_hand_copied(self):
-        import check_append_only as cao
-        expected = tuple(p[:-2] for p in cao.PROTECTED if p.endswith("/*"))
-        self.assertEqual(ta.PROTECTED_OUT, expected)
-        self.assertIn("layout/records", expected, "layout/records is never scratch either")
-
-    def test_each_protected_tree_refuses_even_before_it_exists(self):
-        for pat in ta.PROTECTED_OUT:
-            with self.assertRaises(SystemExit) as cm:
-                ta.refuse_protected_out(REPO, REPO / pat.replace("*", "20261117-zz-guard"))
-            msg = str(cm.exception)
-            self.assertIn("append-only tree", msg)
-            self.assertIn("stage_corner_dir", msg)
-            self.assertIn("run_store_evidence.py", msg)
-
-    def test_a_dotdot_path_that_resolves_inside_is_refused(self):
-        with self.assertRaises(SystemExit):
-            ta.refuse_protected_out(REPO, REPO / "sim/soft-start/testbench/../corners/20261117-zz")
-
-    def test_the_tree_itself_is_refused_like_a_path_under_it(self):
-        with self.assertRaises(SystemExit):
-            ta.refuse_protected_out(REPO, REPO / "sim/soft-start/corners")
-
-    def test_scratch_is_accepted(self):
-        stage = ta.stage_corner_dir(REPO, "soft-start", "zz-guard")
-        ta.refuse_protected_out(REPO, stage)
-        ta.refuse_protected_out(REPO, REPO / "sim/.work/scratch/zz-guard")
-        with tempfile.TemporaryDirectory() as td:
-            ta.refuse_protected_out(REPO, Path(td) / "outside-repo")
-
-    def test_flag_and_slug_shape_the_refusal_message(self):
-        with self.assertRaises(SystemExit) as cm:
-            ta.refuse_protected_out(REPO, REPO / "sim/soft-start/corners/zz",
-                                    flag="--dest", slug="soft-start")
-        msg = str(cm.exception)
-        self.assertIn("--dest", msg)
-        self.assertIn("'soft-start'", msg)
-        self.assertIn("run_store_evidence.py soft-start", msg)
-
-
-class DriverRefusalBeforeMkdir(unittest.TestCase):
-    """Issue #695: the three drivers that still took a caller-chosen output
-    path refuse one resolving inside an append-only tree *before* their
-    ``mkdir`` -- the #692 Judge pass measured ``peak_probe.py`` creating the
-    directory and landing 14.1 MB of raw bytes under ``corners/``. The
-    refusal fires before any PDK, ngspice or fleet resource is consulted, so
-    these are hermetic: no driver gets past its guard."""
-
-    def _driver(self, name, rel):
-        return load_script(name, SIM_DIR / rel)
-
-    def _assert_refused(self, cm, out, flag):
-        msg = str(cm.exception)
-        self.assertIn("append-only tree", msg)
-        self.assertIn(flag, msg)
-        self.assertIn("run_store_evidence.py", msg)
-        self.assertFalse(out.exists(), "the refusal must precede the mkdir")
-
-    def test_peak_probe_refuses_a_protected_out_before_mkdir(self):
-        peak_probe = self._driver("peak_probe_695",
-                                  "soft-start/testbench/peak_probe.py")
-        out = REPO / "sim/soft-start/corners/20261117-zz-695-probe"
-        with mock.patch.object(sys, "argv",
-                               ["peak_probe.py", "--out", str(out)]):
-            with self.assertRaises(SystemExit) as cm:
-                peak_probe.main()
-        self._assert_refused(cm, out, "--out")
-
-    def test_peak_analyze_refuses_a_protected_out_before_mkdir(self):
-        peak_analyze = self._driver("peak_analyze_695",
-                                    "soft-start/testbench/peak_analyze.py")
-        out = REPO / "sim/soft-start/corners/20261117-zz-695-analyze"
-        with self.assertRaises(SystemExit) as cm:
-            peak_analyze.main(["--dat-dir", "/tmp/p351", "--out", str(out)])
-        self._assert_refused(cm, out, "--out")
-
-    def test_ab_loop_stability_refuses_a_protected_out_dir_before_mkdir(self):
-        ab = self._driver("ab_loop_stability_695",
-                          "toolchain-portability/testbench/ab_loop_stability.py")
-        out = REPO / "sim/toolchain-portability/corners/20261117-zz-695-ab"
-        argv = ["ab_loop_stability.py", "--build", "t=/bin/true",
-                "--out-dir", str(out)]
-        with mock.patch.object(sys, "argv", argv):
-            with self.assertRaises(SystemExit) as cm:
-                ab.main()
-        self._assert_refused(cm, out, "--out-dir")
-
-
 class Grade(unittest.TestCase):
     def test_bounds_and_missing_values(self):
         tb = _tb("load-regulation")
@@ -586,6 +543,29 @@ class Grade(unittest.TestCase):
         self.assertFalse(ta.grade(tb, {**ok, "iload_50ma_ma": 49.0}))
         self.assertFalse(ta.grade(tb, {**ok, "vout_1ma": None}))
         self.assertFalse(ta.grade(tb, {k: v for k, v in ok.items() if k != "vout_50ma"}))
+
+    def test_nonfinite_values_fail_and_exact_bounds_pass(self):
+        # Issue #798: staging shares the record evaluator's scalar rule, so the
+        # NaN/infinity rows that passed the old comparisons (every comparison
+        # against NaN is False; an infinity on the unbounded side of a
+        # one-sided check passes) now fail. The control row sits exactly on
+        # every bound of the mc bench's own checks: bounds are inclusive.
+        tb = _tb("mc-output-accuracy")
+        ok = {"n_samples": 1000, "n_bad_solves": 0, "sigma_mv": 0.05, "sigma3_mv": 3.49,
+              "vos_in_sigma3_mv": 2.33, "worst_abs_mv": 18.0, "divider_exact_uv": 1.0,
+              "mean_mv": 2.56}
+        self.assertTrue(ta.grade(tb, ok))
+        for key, bad in (("mean_mv", float("nan")),      # two-sided
+                         ("sigma_mv", float("nan")),     # min-only
+                         ("sigma_mv", float("inf")),     # min-only, passed before
+                         ("sigma3_mv", float("-inf")),   # max-only, passed before
+                         ("worst_abs_mv", float("inf")),
+                         ("mean_mv", 3.0),               # max 2.56, as probed
+                         ("mean_mv", 2.5600001)):        # just outside
+            with self.subTest(key=key, bad=bad):
+                self.assertFalse(ta.grade(tb, {**ok, key: bad}))
+        self.assertFalse(ta.grade(tb, {k: v for k, v in ok.items() if k != "sigma_mv"}),
+                         "a missing staging value fails")
 
 
 if __name__ == "__main__":

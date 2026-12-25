@@ -3,10 +3,12 @@
 
     python3 -m unittest discover -s sim/tests -v
 
-These cover the parts of ``sim/loop-stability/testbench/sweep.py`` that decide
+These cover the parts of ``sim/loop-stability/testbench/sweep.py`` -- and,
+since #999, of the ``record.py`` renderer sibling it loads -- that decide
 whether a number becomes a PASS or a FAIL in an evidence record -- the margin
-semantics, the DR-0001 matrix definition, and the deck template's
-substitution -- because a bug there would silently mis-state a spec claim.
+semantics, the DR-0001 matrix definition, the record it publishes and the
+deck template's substitution -- because a bug there would silently mis-state
+a spec claim.
 The simulation itself is validated separately and against a closed-form
 answer by ``sim/loop-stability/testbench/selftest.py``.
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import math
 import os
 import re
@@ -275,6 +278,46 @@ class TestRatifiedMatrix(unittest.TestCase):
         self.assertGreaterEqual(min(sweep.CEFFS_F), 0.33e-6)
 
 
+class TestRecordRendererSplit(unittest.TestCase):
+    """The Markdown renderers live in a sibling the driver loads by path (#999).
+
+    `render_record` / `render_analysis` / `axis_table` moved to
+    `testbench/record.py`, so a change to the published margin tables and a
+    change to the sweep are read in different files. Two things make that a
+    move rather than a fork, and both are asserted as identity, not equality:
+    the driver reaches the renderer as ONE module object under its own
+    `sys.modules` name (a bare `import record` would collide with
+    `sim/soft-start-loop-gain/testbench/record.py`, issue #700), and the
+    ratified matrix is defined once, where the renderer reads it, and
+    re-exported to the driver -- a second definition would let the grid the
+    sweep runs and the grid the record describes drift apart silently.
+    """
+
+    RENDERERS = ("render_record", "render_analysis", "axis_table")
+    MATRIX = ("DR0001", "ILOADS_A", "CEFFS_F", "ESRS_OHM")
+
+    def test_the_renderer_is_one_module_loaded_under_its_own_name(self):
+        record = sweep.record
+        self.assertEqual(record.__name__, "loop_stability_record")
+        self.assertIs(sys.modules["loop_stability_record"], record)
+        self.assertEqual(Path(record.__file__).resolve(),
+                         _SWEEP_PATH.with_name("record.py"))
+        for name in self.RENDERERS:
+            self.assertIs(getattr(sweep, name), getattr(record, name), name)
+
+    def test_the_driver_no_longer_defines_the_renderers_itself(self):
+        src = _SWEEP_PATH.read_text()
+        for name in self.RENDERERS:
+            self.assertNotIn(f"def {name}(", src,
+                             f"{name} is defined in sweep.py again; it lives in "
+                             "record.py since #999 -- re-export, do not restate")
+
+    def test_the_ratified_matrix_is_defined_once_for_both_sides(self):
+        for name in self.MATRIX:
+            with self.subTest(name=name):
+                self.assertIs(getattr(sweep, name), getattr(sweep.record, name))
+
+
 class TestDeckTemplate(unittest.TestCase):
     def test_template_has_no_unsubstituted_placeholders_after_render(self):
         from harness.corners import CORNERS, PvtPoint
@@ -493,6 +536,148 @@ class TestRecordWriteIsAppendOnly(unittest.TestCase):
             self.assertEqual("# first\n", path.read_text())
 
 
+class TestAcceptedRowsExposure(unittest.TestCase):
+    """The sweep exposes the rows it ACCEPTED, before any verdict on them (#974).
+
+    `sim/soft-start-loop-gain/`'s anchor cross-check re-runs this sweep as a
+    subprocess and joins its anchor rows against the result. Only this sweep
+    knows which attempt at a corner counted: one that missed the regulating
+    DC branch keeps its rejected first attempt at ``<corner>.log`` beside its
+    seeded retry at ``<corner>_dcseed.log``, so by filename the rejected rows
+    answer to the real corner id and the accepted retry answers to none. The
+    accepted set is therefore written to the scratch directory after the
+    retry and BEFORE the failure exit -- the ordering under test: a partial
+    run still exposes every other corner and nothing from the failed one.
+    Drives ``main()`` itself with ``run_point`` stubbed; no PDK, no ngspice,
+    nothing written outside a tempdir.
+    """
+
+    PLAIN = "tt_27c_3.30v"
+    MISSED = "ff_27c_3.30v"
+    MISS = ("10/1 points did not settle on the regulating DC solution "
+            "(|VOUT - 1.8 V| > 10%); first is 50mA_1uF_50mohm at VOUT = 1.56863 V.")
+
+    def setUp(self):
+        # Chosen so that no record-format rounding reproduces them: the
+        # matrix CSV stores PM/GM to two decimals and frequencies to six
+        # significant digits, and the cross-check judges movements of a few
+        # 0.01 deg / dB against these very values.
+        self.plain = row(phase_at_f0_deg=-134.673456789123,
+                         gain_at_f180_db=-13.934956789123,
+                         f0_hz=310015.123456789)
+        self.rejected = row(corner_id=self.MISSED, corner="ff", vout_v=1.56863,
+                            phase_at_f0_deg=-110.5, gain_at_f180_db=-7.25,
+                            f0_hz=250000.5)
+        self.seeded = row(corner_id=self.MISSED, corner="ff",
+                          phase_at_f0_deg=-129.543210987654,
+                          gain_at_f180_db=-20.751234567891,
+                          f0_hz=410000.25)
+
+    @staticmethod
+    def _raw_log(r: "sweep.Row") -> str:
+        """One corner's raw log: the ``ROW`` line its deck echoes."""
+        def opt(v):
+            return "" if v is None else repr(v)
+        return ("ROW "
+                f"iload_a={r.iload_a:g} ceff_f={r.ceff_f:g} esr_ohm={r.esr_ohm:g} "
+                f"vout_v={r.vout_v:g} dcgain_db={r.dcgain_db:g} f0_hz={opt(r.f0_hz)} "
+                f"phase_at_f0_deg={opt(r.phase_at_f0_deg)} f180_hz={opt(r.f180_hz)} "
+                f"gain_at_f180_db={opt(r.gain_at_f180_db)} "
+                f"f0_rising_hz={opt(r.f0_rising_hz)} resurgence_db={opt(r.resurgence_db)}\n")
+
+    def _sweep(self, tmp: Path, *, retry_lands: bool):
+        """Drive ``main()`` (``--no-write --backend local``) over tt+ff at 27 C.
+
+        ``ff_27c_3.30v`` misses the regulating branch on its first attempt, as
+        the archived record's ``ff_125c_3.63v`` did; ``retry_lands`` decides
+        whether its seeded retry settles. Every attempt leaves the raw log the
+        real ``run_point`` would, so the scratch directory holds what a real
+        partial run leaves. Returns ``(exit code, the sweep's work directory)``.
+        """
+        seen = {}
+
+        def fake_run_point(pvt, pdk, iloads, ceffs, esrs, ac_dec, workdir, logdir,
+                           dc_seed=""):
+            seen["workdir"] = workdir
+            suffix = "_dcseed" if dc_seed else ""
+            if pvt.corner_id == self.PLAIN:
+                logged, kept, err = [self.plain], [self.plain], None
+            elif dc_seed and retry_lands:
+                logged, kept, err = [self.seeded], [self.seeded], None
+            else:
+                # the first attempt, or a retry that missed again: logged, void
+                logged, kept, err = [self.rejected], [], self.MISS
+            (logdir / f"{pvt.corner_id}{suffix}.log").write_text(
+                "".join(self._raw_log(r) for r in logged))
+            return pvt, kept, err
+
+        pdk = Pdk(path=tmp / "root" / "gf180mcuD", variant="gf180mcuD", source="test")
+        argv = ["sweep.py", "--corners", "tt", "ff", "--temps", "27", "--supply-tol", "0",
+                "--loads-ma", "50", "--caps-uf", "1", "--esrs", "0.05",
+                "--no-write", "--backend", "local", "-j", "1"]
+        with unittest.mock.patch.object(sweep.sys, "argv", argv), \
+                unittest.mock.patch.object(sweep, "REPO_ROOT", tmp), \
+                unittest.mock.patch.object(sweep, "find_pdk", lambda: pdk), \
+                unittest.mock.patch.object(sweep.deck, "require_fresh_netlists", lambda: ""), \
+                unittest.mock.patch.object(sweep.shutil, "which", lambda _: "/usr/bin/ngspice"), \
+                unittest.mock.patch.object(sweep, "git_provenance",
+                                           lambda _: {"dirty": False, "short": "abc1234"}), \
+                unittest.mock.patch.object(sweep, "print_provenance_banner",
+                                           lambda *a, **k: None), \
+                unittest.mock.patch.object(sweep, "run_point", fake_run_point), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = sweep.main()
+        return code, seen["workdir"]
+
+    def _exposed(self, workdir: Path) -> list[dict]:
+        path = workdir / sweep.ACCEPTED_ROWS_FILENAME
+        self.assertTrue(path.is_file(), f"{path.name} was not written")
+        with path.open() as fh:
+            return json.load(fh)
+
+    def test_a_partial_run_exposes_its_accepted_corners_before_the_failure_exit(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            code, workdir = self._sweep(Path(tmpdir), retry_lands=False)
+            exposed = self._exposed(workdir)
+            kept = sorted(p.name for p in workdir.glob("*.log"))
+        self.assertEqual(code, 2)
+        self.assertEqual([e["corner_id"] for e in exposed], [self.PLAIN])
+        self.assertEqual((exposed[0]["pm_deg"], exposed[0]["gm_db"], exposed[0]["f0_hz"]),
+                         (self.plain.pm_deg, self.plain.gm_db, self.plain.f0_hz))
+        # Both attempts' raw logs are still there as evidence; neither is a
+        # reference.
+        self.assertEqual(kept, [f"{self.MISSED}.log", f"{self.MISSED}_dcseed.log",
+                                f"{self.PLAIN}.log"])
+
+    def test_a_successful_retry_is_exposed_under_the_real_corner_id(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            code, workdir = self._sweep(Path(tmpdir), retry_lands=True)
+            by_corner = {e["corner_id"]: e for e in self._exposed(workdir)}
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(by_corner), sorted([self.PLAIN, self.MISSED]))
+        self.assertEqual((by_corner[self.MISSED]["pm_deg"], by_corner[self.MISSED]["gm_db"]),
+                         (self.seeded.pm_deg, self.seeded.gm_db))
+        self.assertNotEqual(by_corner[self.MISSED]["pm_deg"], self.rejected.pm_deg)
+
+    def test_the_exposed_values_are_full_precision_not_record_format(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / sweep.ACCEPTED_ROWS_FILENAME
+            sweep.write_accepted_rows(path, [self.plain, row(f0_hz=None, phase_at_f0_deg=None)])
+            with path.open() as fh:
+                exposed = json.load(fh)
+        pm, gm, f0 = exposed[0]["pm_deg"], exposed[0]["gm_db"], exposed[0]["f0_hz"]
+        # Exactly the Row's own values -- not the matrix CSV's two-decimal /
+        # six-significant-digit spellings of them.
+        self.assertEqual((pm, gm, f0), (self.plain.pm_deg, self.plain.gm_db, self.plain.f0_hz))
+        self.assertNotEqual(pm, float(sweep.pm_str(self.plain)))
+        self.assertNotEqual(gm, float(sweep.gm_str(self.plain)))
+        self.assertNotEqual(f0, float(f"{self.plain.f0_hz:.6g}"))
+        # An absent crossover stays absent; an absent -180 deg crossing stays
+        # an infinite gain margin, which is a value and not a missing one.
+        self.assertEqual((exposed[1]["f0_hz"], exposed[1]["pm_deg"], exposed[1]["gm_db"]),
+                         (None, None, math.inf))
+
 
 class TestKltRequestShape(unittest.TestCase):
     """The ``klt sim`` request the batch grid submits (issue #615).
@@ -608,40 +793,12 @@ class TestKltRequestShape(unittest.TestCase):
         self.assertEqual({"capacity_wait_s": sweep.KLT_CAPACITY_WAIT_S}, one["batch"])
 
 
-class TestKltClientPdkPin(unittest.TestCase):
-    """``stage_model_inputs`` alone cannot make a record claim the pin (issue #615).
-
-    ``klt`` resolves *which* local install to stage from itself, first-match-wins
-    across the install prefixes, and merely warns when several provide the
-    variant. On a host carrying both the pinned tree and a stale one, the models
-    shipped with the job are then chosen by sort order. ``$PDK_ROOT`` is the only
-    client-side pin the ``batch`` backend accepts, so the sweep must set it from
-    the install ``find_pdk()`` already pin-checked.
-    """
-
-    PINNED = Pdk(path=Path("/pinned/root/gf180mcuD"), variant="gf180mcuD",
-                 source="search_root:/pinned/root")
-
-    def test_the_client_is_pinned_to_the_pin_checked_installs_parent(self):
-        with unittest.mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PDK_ROOT", None)
-            self.assertEqual("/pinned/root", sweep.pin_klt_pdk_root(self.PINNED))
-            self.assertEqual("/pinned/root", os.environ["PDK_ROOT"])
-
-    def test_an_ambient_pdk_root_naming_another_tree_does_not_survive(self):
-        """The ambient value is not the pin-checked one -- `find_pdk()` resolves
-        `$GF180_PDK_PATH` ahead of `$PDK_ROOT`, so the two can name different
-        trees and only the returned `Pdk` has been through `check_pin()`."""
-        with unittest.mock.patch.dict(os.environ, {"PDK_ROOT": "/stale/root"}):
-            self.assertEqual("/pinned/root", sweep.pin_klt_pdk_root(self.PINNED))
-            self.assertEqual("/pinned/root", os.environ["PDK_ROOT"])
-
-
 class TestRunGridKltWiring(unittest.TestCase):
     """``run_grid_klt`` actually submits the staged, split, pinned request.
 
-    The two classes above test the helpers; this tests that the sweep uses
-    them, which is the regression that would otherwise pass unnoticed.
+    ``TestKltRequestShape`` above tests the request ``klt_axes`` builds, and
+    ``sim/tests/test_pdk_pin.py`` the pin helper; this tests that the sweep
+    uses them, which is the regression that would otherwise pass unnoticed.
 
     Two things are stubbed, and both must stay stubbed for this to be the
     offline test it claims to be: ``klt_run.run_configs`` (so nothing is
@@ -757,10 +914,9 @@ class TestRenderRecordSmoke(unittest.TestCase):
     test called it: a wrong key or a bad template splice in it raised only
     after the entire PVT grid had run, at record-write time -- the most
     expensive possible place to discover that, and invisible to a green
-    `unittest` run before it. These smoke tests call it with a one-cell
-    fabricated matrix and assert on structure only: the `## Environment`
-    block is present with its canonical bullets in order, and the no-klt /
-    klt-local / klt-batch variants all render without raising. Deliberately
+    `unittest` run before it. These smoke tests render fabricated matrices
+    and check the measured analysis, the order of environment bullets and
+    the no-klt / klt-local / klt-batch variants. Deliberately
     no golden file -- the record prose evolves (the #609 Champion ruling
     accepted exactly such a change), so pinning the full text would only
     make this test churn on every wording edit.
@@ -769,19 +925,20 @@ class TestRenderRecordSmoke(unittest.TestCase):
     `ngspice_binary_sha256` hashes that binary. This module's contract is
     no-ngspice (see the stubbing note on `TestRunGridKltWiring` for the same
     reasoning about `klt`); a smoke render must not depend on what is (or is
-    not) installed. `socket.gethostname()` is left live -- it is a plain
-    stdlib call with no external dependency.
+    not) installed. Since the #999 split the renderers resolve those two
+    probes in `record.py`'s globals, so the stubs patch `sweep.record` --
+    patching `sweep` itself would no longer reach the code under test.
+    `socket.gethostname()` is left live -- it is a plain stdlib call with no
+    external dependency.
     """
 
     RECORD_ID = "unittest-000000-smoke"
     COMMAND_BULLET = "- Command: `./sim/loop-stability/testbench/run.sh`"
     PDK_BULLET = "- PDK: gf180mcuD @ open_pdks `unittest`"
 
-    def _render(self, klt_info=None) -> str:
-        rows = [
-            row(),
-            row(iload_a=2e-3, phase_at_f0_deg=-100.0),
-        ]
+    def _render(self, klt_info=None, *, rows=None) -> str:
+        if rows is None:
+            rows = [row(), row(iload_a=2e-3, phase_at_f0_deg=-100.0)]
         args = SimpleNamespace(ac_dec=int(sweep.AC_DEC), author="unittest",
                                subset_reason="", supersedes=None)
         pdk = SimpleNamespace(
@@ -793,19 +950,115 @@ class TestRenderRecordSmoke(unittest.TestCase):
                 "discovered_via": "",
             })
         with \
-                unittest.mock.patch.object(sweep, "ngspice_version",
+                unittest.mock.patch.object(sweep.record, "ngspice_version",
                                            lambda: "ngspice-46 (stubbed)"), \
-                unittest.mock.patch.object(sweep, "ngspice_binary_sha256",
+                unittest.mock.patch.object(sweep.record, "ngspice_binary_sha256",
                                            lambda: "0" * 64):
-            return sweep.render_record(
+            return sweep.record.render_record(
                 record_id=self.RECORD_ID, rows=rows,
-                worst=sweep.worst_of(rows), failing=[], multi_cross=[],
-                resurging=[], grid=["tt_27c_3.30v"], iloads=[1e-3],
-                ceffs=[1e-6], esrs=[0.05], pdk=pdk, dirty=False, args=args,
+                worst=sweep.worst_of(rows), failing=[r for r in rows if not r.passes],
+                multi_cross=[], resurging=[], grid=sorted({r.corner_id for r in rows}),
+                iloads=sorted({r.iload_a for r in rows}), ceffs=sorted({r.ceff_f for r in rows}),
+                esrs=sorted({r.esr_ohm for r in rows}), pdk=pdk, dirty=False, args=args,
                 curve_log=sweep.REPO_ROOT / "sim" / "loop-stability" / "testbench" / "sweep.py",
                 prov={"commit": "abc1234", "short": "abc1234",
                       "branch": "unittest", "dirty": False},
                 klt_info=klt_info)
+
+    def test_all_pass_subset_reports_only_measured_margins(self):
+        md = self._render()
+        self.assertIn("2/2 points pass, 0 fail", md)
+        analysis = md.split("## Structure of the result")[1].split("## Environment")[0]
+        self.assertNotIn("1 mOhm", analysis)
+        self.assertNotIn("heaviest-load column", analysis)
+        self.assertNotIn("healthiest", analysis)
+        for label, pm in [("1mA", "60.00"), ("2mA", "80.00"),
+                          ("1uF", "60.00"), ("0.05 ohm", "60.00")]:
+            self.assertIn(f"| {label} | {pm} | 1e+05 | `tt_27c_3.30v` |", analysis)
+        self.assertIn("1mA / 1uF / 0.05 ohm", analysis)
+        self.assertIn("**PASS** (1/1 corners pass)", analysis)
+
+    def test_only_the_light_load_point_fails(self):
+        rows = [row(iload_a=iload, ceff_f=ceff, esr_ohm=esr)
+                for iload in (2e-3, 1e-3) for ceff in (1e-6, 0.33e-6)
+                for esr in (0.1, 0.02)]
+        rows[-1].phase_at_f0_deg = -150.0  # 30 deg at the three minima
+        md = self._render(rows=rows)
+        self.assertIn("7/8 points pass, 1 fail", md)
+        analysis = md.split("## Structure of the result")[1].split("## Environment")[0]
+        self.assertNotIn("first measurement", analysis)
+        self.assertNotIn("heaviest-load column", analysis)
+        self.assertIn("1mA / 0.33uF / 0.02 ohm", analysis)
+        self.assertIn("**FAIL** (0/1 corners pass)", analysis)
+        self.assertIn("30.00 deg at `tt_27c_3.30v`", analysis)
+        self.assertIn("| 2mA | 60.00 |", analysis)
+
+    def test_light_load_gain_margin_failure_at_a_different_corner_from_worst_pm(self):
+        analysis = sweep.record.render_analysis([
+            row(),  # Lower PM (60 deg), passing GM.
+            row(corner="ss", corner_id="ss_27c_3.30v", phase_at_f0_deg=-100.0,
+                f180_hz=2e6, gain_at_f180_db=-8.0),
+        ])
+        self.assertIn("**FAIL** (1/2 corners pass)", analysis)
+        self.assertIn("60.00 deg at `tt_27c_3.30v`", analysis)
+
+    def test_configuration_table_reports_each_margin_at_its_own_corner(self):
+        md = self._render(rows=[
+            row(),
+            row(corner="ss", corner_id="ss_27c_3.30v", phase_at_f0_deg=-100.0,
+                f180_hz=2e6, gain_at_f180_db=-8.0),
+        ])
+        self.assertIn(
+            "| I_load | C_eff | ESR | worst PM (deg) | worst PM at PVT corner | "
+            "worst GM (dB) | worst GM at PVT corner | result |\n"
+            "|---|---|---|---|---|---|---|---|\n"
+            "| 1mA | 1uF | 0.05 ohm | 60.00 | `tt_27c_3.30v` | 8.00 | "
+            "`ss_27c_3.30v` | **FAIL** |",
+            md)
+
+    def test_per_corner_table_reports_each_margin_at_its_own_configuration(self):
+        md = self._render(rows=[
+            row(),
+            row(iload_a=2e-3, phase_at_f0_deg=-100.0,
+                f180_hz=2e6, gain_at_f180_db=-8.0),
+        ])
+        self.assertIn(
+            "| corner-id | worst PM (deg) | worst PM at (I_load / C_eff / ESR) | "
+            "f_crossover at worst PM (Hz) | worst GM (dB) | "
+            "worst GM at (I_load / C_eff / ESR) | result |\n"
+            "|---|---|---|---|---|---|---|\n"
+            "| `tt_27c_3.30v` | 60.00 | 1mA / 1uF / 0.05 ohm | 1e+05 | 8.00 | "
+            "2mA / 1uF / 0.05 ohm | **FAIL** |",
+            md)
+
+    def test_gain_only_failures_are_counted_against_the_gain_margin_bar_alone(self):
+        md = self._render(rows=[
+            row(),
+            row(corner="ss", corner_id="ss_27c_3.30v", phase_at_f0_deg=-100.0,
+                f180_hz=2e6, gain_at_f180_db=-8.0),
+        ])
+        self.assertIn(
+            "0/2 points miss the >= 45 deg phase-margin bar and 1/2 miss the "
+            ">= 10 dB gain-margin bar", md)
+        self.assertIn(
+            "1/2 points have no -180 deg crossing in 0.01 Hz - 1 GHz and so "
+            "report an infinite gain margin", md)
+        self.assertNotIn("**Both** of DR-0001's bars are broken", md)
+
+    def test_all_pass_reports_zero_failures_against_each_margin(self):
+        md = self._render()
+        self.assertIn(
+            "0/2 points miss the >= 45 deg phase-margin bar and 0/2 miss the "
+            ">= 10 dB gain-margin bar", md)
+
+    def test_a_point_missing_both_bars_is_counted_against_each(self):
+        md = self._render(rows=[
+            row(phase_at_f0_deg=-150.0, f180_hz=2e6, gain_at_f180_db=-5.0),
+        ])
+        self.assertIn("0/1 points pass, 1 fail", md)
+        self.assertIn(
+            "1/1 points miss the >= 45 deg phase-margin bar and 1/1 miss the "
+            ">= 10 dB gain-margin bar", md)
 
     def test_no_klt_renders_the_environment_block_in_order(self):
         md = self._render()
@@ -858,9 +1111,10 @@ class TestRunConfigsResume(unittest.TestCase):
 
     The batch path stages its request under ``workdir`` (never a tempdir),
     submits with klt's ``--resume``, and skips a configuration whose report
-    is already collected with an identical request -- so re-invoking the
-    sweep with ``--resume-record`` continues a partial grid instead of
-    repeating hours of fleet work.
+    is already collected with a matching staged identity (request, deck body
+    and DUT bytes, issue #796) -- so re-invoking the sweep with
+    ``--resume-record`` continues a partial grid instead of repeating hours
+    of fleet work.
     """
 
     CFGS = [(1e-3, 1.0e-6, 0.05)]
@@ -880,7 +1134,7 @@ class TestRunConfigsResume(unittest.TestCase):
             "loop_stability_klt_run",
             SIM_DIR / "loop-stability" / "testbench" / "klt_run.py")
 
-    def _run(self, tmp: Path, *, ac_dec=400, axes=None):
+    def _run(self, tmp: Path, *, ac_dec=400, axes=None, dut_text="* dut\n"):
         """One run_configs call over the single config, kb.run faked."""
         klt_run = self._load_klt_run()
         calls = []
@@ -891,7 +1145,7 @@ class TestRunConfigsResume(unittest.TestCase):
             return self._report()
 
         dut = tmp / "dut.spice"
-        dut.write_text("* dut\n")
+        dut.write_text(dut_text)
         axes = axes or {"process": ("tt",), "temps": (27.0,), "supplies": (3.3,),
                         "stage_model_inputs": True, "batch": {"capacity_wait_s": 600}}
         with unittest.mock.patch.object(klt_run.kb, "run", fake_run), \
@@ -910,8 +1164,9 @@ class TestRunConfigsResume(unittest.TestCase):
             self.assertEqual("batch", calls[0]["backend"])
             self.assertTrue(calls[0]["req"].is_file())
             self.assertTrue(str(calls[0]["req"]).startswith(str(tmp / "work")))
-            # the collected report and the request that produced it both land
-            # next to each other, so a resume can byte-compare them
+            # the collected report, the request that produced it and the
+            # identity marker vouching for both land next to each other, so
+            # a resume can match the staged identity (issue #796)
             vals_dir = tmp / "logs" / "klt-reports"
             self.assertTrue((vals_dir / "il0.001_ce1e-06_es0.05.json").is_file())
             self.assertTrue((vals_dir / "il0.001_ce1e-06_es0.05.request.json").is_file())
@@ -927,7 +1182,7 @@ class TestRunConfigsResume(unittest.TestCase):
 
     def test_a_saved_report_from_a_different_request_is_rerun(self):
         """A report collected under other grid flags is not this run's
-        result; the byte-compare must send it back through klt."""
+        result; the mismatched identity must send it back through klt."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             self._run(tmp, ac_dec=400)
@@ -935,25 +1190,51 @@ class TestRunConfigsResume(unittest.TestCase):
             self.assertEqual(1, len(calls))
         self.assertEqual({"tt_27c_3.30v": {"vout_v": 1.8}}, results[self.CFGS[0]])
 
-    def test_a_saved_report_with_no_sidecar_request_is_rerun(self):
-        """A ``klt-reports/`` dir whose report has no ``.request.json``
-        beside it -- how pre-#465 code left every report dir -- is re-run,
-        not crashed on with FileNotFoundError."""
+    def test_a_saved_report_from_a_dut_only_change_is_rerun(self):
+        """The request JSON names the deck file only, so a DUT edit leaves
+        it byte-identical; the resume guard must still refuse the old report
+        (issue #796)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._run(tmp, dut_text="* dut r100\n")
+            results, problems, bad, calls, _ = self._run(tmp, dut_text="* dut r200\n")
+            self.assertEqual(1, len(calls))
+        self.assertEqual({"tt_27c_3.30v": {"vout_v": 1.8}}, results[self.CFGS[0]])
+
+    def test_a_saved_report_from_a_deck_only_change_is_rerun(self):
+        """Same grid flags and DUT, a different circuit body (here: a
+        different DESIGN_PARAMS header): only the staged identity can see it
+        (issue #796)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            klt_run = self._load_klt_run()
+            self._run(tmp)
+            with unittest.mock.patch.object(klt_run.kb, "DESIGN_PARAMS",
+                                            ".param patched=1"):
+                results, problems, bad, calls, _ = self._run(tmp)
+            self.assertEqual(1, len(calls))
+        self.assertEqual({"tt_27c_3.30v": {"vout_v": 1.8}}, results[self.CFGS[0]])
+
+    def test_a_saved_report_with_no_identity_sidecar_is_rerun(self):
+        """A ``klt-reports/`` dir whose report has no ``.identity.json``
+        beside it -- how pre-#796 code left every report dir, or a run
+        interrupted before the marker was published -- is re-run, not read:
+        missing identity evidence is a miss (issue #796)."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             self._run(tmp)
             (tmp / "logs" / "klt-reports"
-             / "il0.001_ce1e-06_es0.05.request.json").unlink()
+             / "il0.001_ce1e-06_es0.05.identity.json").unlink()
             results, problems, bad, calls, _ = self._run(tmp)
             self.assertEqual(1, len(calls))
         self.assertEqual({"tt_27c_3.30v": {"vout_v": 1.8}}, results[self.CFGS[0]])
 
     def test_the_identity_sidecar_is_written_after_the_report_it_vouches_for(self):
-        """Torn-write ordering (PR #745 review 3): the sidecar that
-        establishes identity may only exist once the report beside it is
+        """Torn-write ordering (PR #745 review 3): the sidecars that
+        establish identity may only exist once the report beside it is
         fully written -- marker-first would let a crash between the two
         writes pair a NEW marker with an OLD report from a different
-        request, which the resume guard would then trust."""
+        circuit, which the resume guard would then trust."""
         from pathlib import Path as _Path
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = _Path(tmpdir)
@@ -973,8 +1254,11 @@ class TestRunConfigsResume(unittest.TestCase):
                 self._run(tmp)
         payload = [i for i, (kind, name) in enumerate(calls)
                    if kind == "payload" and name.endswith("es0.05.json")]
-        marker = [i for i, (kind, name) in enumerate(calls)
-                  if kind == "marker" and "es0.05.request.json" in name]
+        markers = [i for i, (kind, name) in enumerate(calls)
+                   if kind == "marker" and "es0.05.request.json" in name]
+        markers += [i for i, (kind, name) in enumerate(calls)
+                    if kind == "payload" and "es0.05.identity.json" in name]
         self.assertEqual(1, len(payload))
-        self.assertEqual(1, len(marker))
-        self.assertLess(payload[0], marker[0])
+        self.assertEqual(2, len(markers))
+        for m in markers:
+            self.assertLess(payload[0], m)

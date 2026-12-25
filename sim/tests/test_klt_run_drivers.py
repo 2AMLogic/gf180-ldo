@@ -16,10 +16,6 @@ from __future__ import annotations
 import contextlib
 import csv
 import io
-import json
-import os
-import shutil
-import subprocess
 import sys
 import tempfile
 import types
@@ -30,25 +26,12 @@ from unittest import mock
 SIM_DIR = Path(__file__).resolve().parents[1]
 REPO = SIM_DIR.parent
 sys.path.insert(0, str(SIM_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness import evidence_store as es  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
-from harness import tb_adapter as ta  # noqa: E402
 from harness.loader import load_script  # noqa: E402
 from harness.klt_ab import write_summary_csv  # noqa: E402
-
-# fake_klt is shared with the store's own tests rather than duplicated: both
-# files fake the same `klt artifact put` contract.
-_tes = load_script(
-    "test_evidence_store", Path(__file__).resolve().parent / "test_evidence_store.py")
-fake_klt = _tes.fake_klt
-
-_GIT_ENV = {
-    **os.environ,
-    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
-    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
-}
+import driver_routing as drt  # noqa: E402
 
 _DRIVERS: dict[str, object] = {}
 
@@ -62,7 +45,7 @@ def _driver(slug: str):
     return _DRIVERS[slug]
 
 
-class _DriverCase:
+class _DriverCase(drt.RoutingContract):
     """One driver with ``run_ab`` faked: the fake writes each tag's envelope,
     one log and the frozen DUT into whatever ``dest`` the driver handed it.
 
@@ -70,19 +53,11 @@ class _DriverCase:
     the concrete classes below bind ``SLUG``."""
 
     SLUG = ""
+    RID = "20261116-zz-driver-test"
 
     def setUp(self):
         self.mod = _driver(self.SLUG)
-        self.rid = "20261116-zz-driver-test"
-        # The drivers resolve their repo from __file__, so a staged run lands
-        # in this repo's own git-ignored sim/.work/. Clear this record's
-        # stage afterwards so the tests leave no scratch behind, but nothing
-        # wider: a bench's other staged records (a soft-start shard parked
-        # mid-workflow, say) must survive the test run.
-        self.addCleanup(shutil.rmtree, self._staged(), ignore_errors=True)
-        self.dests: list[Path] = []
-        self.stdout = io.StringIO()
-        self.stderr = io.StringIO()
+        super().setUp()
 
     def _run_ab(self, job_factory, dut, baseline_ref, dest, repo, **kw):
         self.dests.append(Path(dest))
@@ -107,78 +82,11 @@ class _DriverCase:
         real = self.mod.run_ab
         self.mod.run_ab = self._run_ab
         self.addCleanup(lambda: setattr(self.mod, "run_ab", real))
-        # The staging drivers pin $PDK_ROOT before their first submit
-        # (issue #639), resolving the tree through find_pdk() -- a host
-        # dependency this file does not require, so stub the tree; the
-        # assigned variable is saved/restored so it never leaks into a
-        # later suite in the same process.
-        saved_root = os.environ.get("PDK_ROOT")
-
-        def _restore_root():
-            if saved_root is None:
-                os.environ.pop("PDK_ROOT", None)
-            else:
-                os.environ["PDK_ROOT"] = saved_root
-        self.addCleanup(_restore_root)
-        patcher = mock.patch.object(pdk_mod, "find_pdk", return_value=types.SimpleNamespace(
-            path=Path("/pinned/root/gf180mcuD")))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        drt.stub_pinned_pdk(self, pdk_mod, "/pinned/root/gf180mcuD")
         with contextlib.redirect_stdout(self.stdout), \
                 contextlib.redirect_stderr(self.stderr), \
                 mock.patch("subprocess.run", side_effect=self._summarize):
             return self.mod.main(argv, preflight=preflight)
-
-    def _staged(self) -> Path:
-        return ta.stage_corner_dir(REPO, self.SLUG, self.rid)
-
-    def _committed(self) -> Path:
-        return SIM_DIR / self.SLUG / "corners" / self.rid
-
-    # -- the DR-0044 contract every driver shares ---------------------------
-
-    def test_a_run_stages_under_sim_work_not_into_corners(self):
-        seen = []
-        rc = self._main(["--record-id", self.rid], lambda repo: seen.append(repo))
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(seen), 1, "the store is probed once, before any fleet time")
-        staged = self._staged()
-        self.assertTrue(staged.is_dir())
-        self.assertTrue(self.dests and all(d == staged or staged in d.parents for d in self.dests),
-                        self.dests)
-        self.assertFalse(self._committed().exists())
-        out = self.stdout.getvalue()
-        self.assertIn(f"staged  : {staged} (not evidence yet)", out)
-        self.assertIn("run_store_evidence.py", out)
-        self.assertIn("--kind corners", out)
-        self.assertIn(self.rid, out)
-
-    def test_an_unstorable_run_exits_10_before_simulating(self):
-        def refuse(repo):
-            raise es.StoreError("no artifact broker configured ($KLT_ARTIFACT_BROKER is unset)")
-
-        rc = self._main(["--record-id", self.rid], refuse)
-        self.assertEqual(rc, ta.EXIT_NOT_STORED)
-        self.assertEqual(self.dests, [], "the fleet was never asked to run anything")
-        self.assertFalse(self._staged().exists())
-        self.assertFalse(self._committed().exists())
-        self.assertIn("EVIDENCE STORE UNAVAILABLE", self.stderr.getvalue())
-
-    def test_an_only_debug_point_needs_no_store(self):
-        def explode(repo):
-            raise AssertionError("--only must not probe the store")
-
-        rc = self._main(["--record-id", self.rid, "--only", "tt,27,3.30"], explode)
-        self.assertEqual(rc, 0)
-        self.assertTrue(self._staged().is_dir())
-
-    def test_a_record_id_already_committed_is_refused(self):
-        existing = sorted(p for p in (SIM_DIR / self.SLUG / "corners").iterdir()
-                          if p.is_dir())[0].name
-        with self.assertRaises(SystemExit) as cm:
-            self._main(["--record-id", existing], lambda repo: None)
-        self.assertIn("append-only", str(cm.exception))
-        self.assertEqual(self.dests, [])
 
     def test_a_baseline_ab_run_stages_and_stores_both_tags(self):
         rc = self._main(["--record-id", self.rid, "--baseline-ref", "origin/main"],
@@ -188,7 +96,8 @@ class _DriverCase:
         for tag in ("new", "baseline"):
             self.assertTrue(list(staged.rglob(f"{tag}/klt-report.json")),
                             f"no staged envelope for the {tag} DUT")
-        rc, root, committed = self._mint()
+        rc, root, committed = drt.mint(self.SLUG, self.rid, self._staged(),
+                                        cleanup=self.addCleanup)
         self.assertEqual(rc, 0)
         for env in staged.rglob("klt-report.json"):
             rel = f"sim/{self.SLUG}/corners/{self.rid}/{env.relative_to(staged)}"
@@ -196,80 +105,47 @@ class _DriverCase:
 
     # -- the mint, through run_store_evidence.py --kind corners (#645) ------
 
-    def _mint(self):
-        """Mint this run's staged tree into a scratch repo root, with the
-        store's ``klt artifact put`` calls faked. Returns (rc, root, the
-        sorted list of committed repo-relative paths)."""
-        store_cli = load_script(
-            "run_store_evidence_drivers", SIM_DIR / "run_store_evidence.py")
-        td = tempfile.TemporaryDirectory()
-        self.addCleanup(td.cleanup)
-        base = Path(td.name).resolve()
-        root = base / "repo"
-        root.mkdir()
-        (root / "sim" / self.SLUG).mkdir(parents=True)
-        store_cli.REPO_ROOT = root
-        summary = base / f"{self.SLUG}-{self.rid}.md"
-        summary.write_text("# record\n")
-        store = {}
-        real_put = es.put_files
-
-        def put(files, r):
-            return real_put(files, r, run=fake_klt(store))
-
-        with mock.patch.object(es, "preflight", side_effect=None), \
-                mock.patch.object(es, "put_files", side_effect=put), \
-                contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
-            rc = store_cli.main([self.SLUG, self.rid, str(self._staged()),
-                                 "--summary", str(summary), "--kind", "corners"])
-        committed = sorted(p.relative_to(root).as_posix()
-                           for p in root.rglob("*") if p.is_file())
-        return rc, root, committed
-
-    def _check_manifests(self, root: Path) -> int:
-        """``check_artifact_manifests.py check`` over the minted scratch repo."""
-        chk = load_script(
-            "check_artifact_manifests_drivers",
-            REPO / "scripts" / "check_artifact_manifests.py")
-        for cmd in (["git", "-C", str(root), "init", "-q", "-b", "main"],
-                    ["git", "-C", str(root), "add", "-A"],
-                    ["git", "-C", str(root), "commit", "-q", "-m", "t"]):
-            subprocess.run(cmd, env=_GIT_ENV, check=True, capture_output=True)
-        with contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
-            return chk.main(["check", "--repo", str(root), "--tree", "HEAD"])
-
     def test_a_minted_run_commits_only_manifest_summary_and_envelopes(self):
-        self._main(["--record-id", self.rid], lambda repo: None)
-        rc, root, committed = self._mint()
+        rc = self._main(["--record-id", self.rid], lambda repo: None)
         self.assertEqual(rc, 0)
-        staged = self._staged()
-        # The file count, not an eyeball: exactly the manifest, the summary,
-        # and one committed envelope per staged klt-report.json.
-        envelopes = sorted(p.relative_to(staged).as_posix()
-                           for p in staged.rglob("klt-report.json"))
-        self.assertEqual(committed, sorted(
-            [f"manifests/artifacts/{self.SLUG}-{self.rid}.manifest.json",
-             f"sim/{self.SLUG}/corners/{self.rid}.md"]
-            + [f"sim/{self.SLUG}/corners/{self.rid}/{e}" for e in envelopes]))
-        for env in staged.rglob("klt-report.json"):
-            dst = root / "sim" / self.SLUG / "corners" / self.rid / env.relative_to(staged)
-            self.assertEqual(dst.read_bytes(), env.read_bytes())
-        # Everything else went to the store: every staged file that is not an
-        # envelope is a manifest entry, and no entry names a committed path.
-        staged_files = sorted(p.relative_to(staged).as_posix()
-                              for p in staged.rglob("*") if p.is_file())
-        m = json.loads((root / "manifests" / "artifacts"
-                        / f"{self.SLUG}-{self.rid}.manifest.json").read_text())
-        self.assertEqual(sorted(e["name"] for e in m["entries"]),
-                         [f"sim/{self.SLUG}/corners/{self.rid}/{f}"
-                          for f in staged_files if not f.endswith("klt-report.json")])
-        self.assertEqual(self._check_manifests(root), 0)
+        drt.assert_corners_mint(self, self.SLUG, self.rid, self._staged())
 
 
 class CurrentLimitDriver(_DriverCase, unittest.TestCase):
     SLUG = "current-limit"
+
+
+class CurrentLimitGrade(unittest.TestCase):
+    """Issue #823: the ``current-limit`` staged grader's one-sided
+    ``thermal_ok`` bound (``p_short_mw <= PSHORT_MAX_MW``) lets ``-inf`` pass
+    it, so a non-finite short-circuit current must fail closed, the way the
+    two-sided ``in_window`` / ``reg_ok`` already do."""
+
+    BASE = {"ilim_1764_ma": 80.0, "vout_50ma": 1.8}
+
+    def test_non_finite_short_current_fails_thermal_ok_only(self):
+        mod = _driver("current-limit")
+        for bad in (float("-inf"), float("inf"), float("nan")):
+            with self.subTest(ilim_0000_ma=bad):
+                out = mod.grade({**self.BASE, "ilim_0000_ma": bad}, 1.764)
+                self.assertIs(out["thermal_ok"], False)
+                # the two-sided checks keep their behaviour for these inputs
+                self.assertIs(out["in_window"], True)
+                self.assertIs(out["reg_ok"], True)
+
+    def test_finite_short_current_keeps_the_bounded_behaviour(self):
+        mod = _driver("current-limit")
+        cases = {
+            None: False,   # no measurement at all
+            5.0: True,     # 8.82 mW, at or below PSHORT_MAX_MW
+            250.0: False,  # 441.0 mW, above PSHORT_MAX_MW
+            -1.0: True,    # finite negative passes the guard (#823: in scope only
+                           # as "not rejected by this change")
+        }
+        for ilim, expected in cases.items():
+            with self.subTest(ilim_0000_ma=ilim):
+                out = mod.grade({**self.BASE, "ilim_0000_ma": ilim}, 1.764)
+                self.assertIs(out["thermal_ok"], expected)
 
 
 class EnableShutdownDriver(_DriverCase, unittest.TestCase):
@@ -381,8 +257,7 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
         staged = self._staged()
         self.assertTrue((staged / "main-tt" / "new" / "klt-report.json").is_file())
         self.assertTrue((staged / "main-ff" / "new" / "klt-report.json").is_file())
-        rc, root, committed = self._mint()
-        self.assertEqual(rc, 0)
+        committed, _ = drt.assert_corners_mint(self, self.SLUG, self.rid, staged)
         self.assertEqual(committed, sorted([
             f"manifests/artifacts/{self.SLUG}-{self.rid}.manifest.json",
             f"sim/{self.SLUG}/corners/{self.rid}.md",
@@ -394,7 +269,8 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
 class WriteSummaryCsvMerge(unittest.TestCase):
     """The opt-in merge in ``harness.klt_ab.write_summary_csv`` (#704): rows
     keyed by ``merge_key`` replace their old row, headers union across
-    invocations, a cell a row lacks is blank."""
+    invocations, a cell a row lacks is blank. ``strict_header`` (#1029) lets a
+    fixed-schema driver opt out of the union."""
 
     def _write(self, rows, path):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -461,6 +337,59 @@ class WriteSummaryCsvMerge(unittest.TestCase):
             with open(path, newline="") as f:
                 rows = list(csv.DictReader(f))
         self.assertEqual([r["corner"] for r in rows], ["c2"], "no merge_key: clobber as before")
+
+    def _write_strict(self, rows, path, keys):
+        with contextlib.redirect_stdout(io.StringIO()):
+            write_summary_csv(rows, path, keys, merge_key=("dut", "corner"), strict_header=True)
+
+    def test_strict_header_refuses_a_differing_staged_header_and_leaves_it(self):
+        # A fixed-schema driver (the soft-start peak driver, #687/#1029) opts
+        # out of the union: a staged header that differs from this run's keys --
+        # another column set, or the same columns in another order -- means the
+        # staged record follows a different row schema. Refuse, and leave the
+        # staged CSV exactly as found.
+        fields = ["dut", "corner", "icap_peak_ma"]
+        rows = [{"dut": "new", "corner": "c1", "icap_peak_ma": "2.0"}]
+        for stale in ("dut,corner,cap\nold,tt,1u\n",                 # another column set
+                      "corner,dut,icap_peak_ma\nnew,c1,1.0\n"):      # another column order
+            with self.subTest(stale=stale), tempfile.TemporaryDirectory() as td:
+                path = Path(td) / "summary.csv"
+                path.write_text(stale)
+                with self.assertRaises(SystemExit) as cm:
+                    self._write_strict(rows, path, fields)
+                self.assertIn("does not match", str(cm.exception))
+                self.assertEqual(path.read_text(), stale, "a refused merge modified the staged CSV")
+
+    def test_strict_header_merges_in_this_runs_order_without_a_union(self):
+        # On an exact match the strict path merges like the union path does --
+        # unmatched staged rows stay ahead of the incoming ones, a re-run
+        # replaces its own row -- but the header stays this run's order rather
+        # than a sorted or extended union.
+        fields = ["dut", "icap_peak_ma", "corner"]  # deliberately unsorted
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "summary.csv"
+            self._write_strict([{"dut": "new", "corner": "c1", "icap_peak_ma": "1.0"}], path, fields)
+            self._write_strict([{"dut": "new", "corner": "c2", "icap_peak_ma": "2.0"}], path, fields)
+            self._write_strict([{"dut": "new", "corner": "c1", "icap_peak_ma": "3.0"}], path, fields)
+            with open(path, newline="") as f:
+                reader = csv.DictReader(f)
+                self.assertEqual(list(reader.fieldnames or []), fields)
+                rows = list(reader)
+        self.assertEqual([(r["corner"], r["icap_peak_ma"]) for r in rows], [("c2", "2.0"), ("c1", "3.0")])
+
+    def test_strict_header_with_no_incoming_keys_keeps_the_staged_header(self):
+        # A part whose run produced no rows brings no keys: the staged header
+        # and its rows survive verbatim rather than being replaced by none.
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "summary.csv"
+            self._write_strict([{"dut": "new", "corner": "c1", "icap_peak_ma": "1.0"}], path,
+                               ["dut", "icap_peak_ma", "corner"])
+            self._write_strict([], path, [])
+            with open(path, newline="") as f:
+                reader = csv.DictReader(f)
+                self.assertEqual(list(reader.fieldnames or []), ["dut", "icap_peak_ma", "corner"])
+                rows = list(reader)
+        self.assertEqual([(r["corner"], r["icap_peak_ma"]) for r in rows], [("c1", "1.0")])
 
 
 if __name__ == "__main__":

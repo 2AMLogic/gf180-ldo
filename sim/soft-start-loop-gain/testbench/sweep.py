@@ -67,6 +67,7 @@ import argparse
 import concurrent.futures
 import csv
 import datetime as _dt
+import json
 import math
 import os
 import re
@@ -88,6 +89,7 @@ from harness.corners import build_grid, resolve_corners, supply_points  # noqa: 
 from harness.loader import load_script  # noqa: E402
 from harness.paths import display_path  # noqa: E402
 from harness.pdk import find_pdk  # noqa: E402
+from harness.record_compare import delta  # noqa: E402
 from harness.report import (  # noqa: E402
     allocate_record_id,
     format_record_id,
@@ -127,9 +129,9 @@ _LS_PATH = REPO_ROOT / "sim" / "loop-stability" / "testbench" / "sweep.py"
 # `resurges` are inherited, not restated.
 # `sim/tests/test_soft_start_loop_gain.py` asserts that BOTH benches read
 # these same objects.
-from harness import loop_margin  # noqa: E402
 from harness.loop_margin import (  # noqa: E402
     AC_DEC,
+    ACCEPTED_ROWS_FILENAME,
     F_START,
     F_STOP,
     GM_MIN_DB,  # noqa: F401  (re-export: sim/tests assert sweep.GM_MIN_DB)
@@ -205,6 +207,9 @@ VOUT_CEIL_V = model.VOUT_CEIL_V
 XCHECK_PM_TOL_DEG = model.XCHECK_PM_TOL_DEG
 XCHECK_GM_TOL_DB = model.XCHECK_GM_TOL_DB
 XCHECK_F0_TOL_FRAC = model.XCHECK_F0_TOL_FRAC
+XCHECK_MISMATCH_SHOWN = model.XCHECK_MISMATCH_SHOWN
+gm_crossing_mismatch = model.gm_crossing_mismatch
+gm_mismatch_at = model.gm_mismatch_at
 FB_CAP_PM_TOL_DEG = model.FB_CAP_PM_TOL_DEG
 FB_CAP_GM_TOL_DB = model.FB_CAP_GM_TOL_DB
 ATTR_FLOOR_DB = model.ATTR_FLOOR_DB
@@ -599,73 +604,21 @@ def write_matrix_csv(path: Path, rows: list[Row]) -> None:
 # element-removal sensitivity the record's attribution rests on; it is a
 # measurement, not a reading of the schematic.
 #
-# RESOLVED (issue #234, was tracked here since #231/PR #233): this set used
-# to have two more rows, `acopen-fb-inj` (Binj_ss AC-opened from FB) and
-# `acshort-gmsum` (the device-level chain's GMSUM mirror node AC-shorted to
-# VIN). Both are DROPPED, not re-derived, for reasons specific to each:
+# `acopen-fb-inj` is the `XMgmc_ss` row since #246, retargeted from
+# `XMgmo_ss`: the DR-0023 cascode's drain is what sits on FB now, and
+# opening it is the measurement that target T6
+# (`design/softstart_injection_compensation.md` section 3) is written
+# against. Issue #234 had dropped the row because, with `device` back on the
+# ideal `Binj_ss` source (#231), it was a structural no-op: an ideal current
+# source has no small-signal admittance out of FB for a series inductor to
+# remove.
 #
-#   * `acopen-fb-inj` is a structural no-op against `Binj_ss`, and there is no
-#     honest replacement in the same "remove a coupling" shape. `Binj_ss`'s
-#     defining expression --
-#         I = max(0, (v(VREF) - v(SSR)) * 5.0e-6) * (v(EN) > 1.4)
-#     -- depends on VREF, SSR and EN only. It has NO dependence on v(FB), so
-#     its small-signal admittance out of FB is already exactly zero and the
-#     current it injects does not vary with anything this deck's AC probe
-#     perturbs. That is not a small coupling this experiment failed to
-#     remove; it is the source having no AC coupling to attribute in the
-#     first place -- an ideal current source already IS an AC open. A 1 GH
-#     series inductor (`ac_open()`'s only shape) cannot demonstrate that any
-#     more precisely than the algebra above already has, which is why
-#     `ac_open()` now refuses a `B`-prefixed instance outright instead of
-#     applying and reporting a zero.
-#   * `acshort-gmsum` targeted a node (`GMSUM`) that exists only in the
-#     post-#195 device-level Mgm* transconductor chain #231 reverted. There is
-#     nothing left in `ldo_softstart` to short. `add_cap()` (shared by
-#     `ac_short()`/`ac_load()`) now refuses a node that is not already a
-#     token in the netlist, so this class of mistake can no longer apply
-#     silently either.
-#
-# Net effect: with `Binj_ss` in place, the only REAL FB couplings left to
-# attribute are `XMpre_b_ss`'s drain (`acopen-fb-pre`, below) and the
-# deliberate `FB_CAP_LADDER_F` parasitic budget further down this file --
-# which is exactly the legitimate "both rows drop" outcome this issue's
-# acceptance criteria named as acceptable. Both guard rails above are
-# regression-tested by `TestNetlistTransforms` in
-# `sim/tests/test_soft_start_loop_gain.py`, including reproducing these two
-# exact historical calls and asserting they now raise.
-#
-# `sim/soft-start-loop-gain/records/20260910-015601-2387ece.md` is untouched:
-# it was measured against the device-level chain, for which both rows were
-# real measurements, and stays valid for that netlist.
-#
-# `acopen-fb-inj` IS RESTORED BY #246; `acshort-gmsum` IS NOT. DR-0023's
-# cascoded mirror puts the device-level chain back into
-# `design/ldo_softstart.sch`, so both retired rows have a real target again --
-# and the two are restored on different evidence, so they are treated
-# differently rather than as a pair:
-#
-#   * `acopen-fb-inj` is RESTORED, retargeted from `XMgmo_ss` to `XMgmc_ss`.
-#     The cascode's drain is what sits on FB now, so this row measures exactly
-#     what target T6 (`design/softstart_injection_compensation.md` section 3)
-#     is written against: the element's ENTIRE small-signal loading of the
-#     feedback node, with the operating-point shift held out (a 1 GH series
-#     inductor is a short at DC). Without it, nothing in this repo can issue a
-#     T6 verdict on the cascoded element, and issue #246's own acceptance
-#     criteria ask for one. It is a real instance with a real drain on a real
-#     node, so `ac_open()`'s #234 guard rails admit it; the B-source refusal
-#     that retired it applied to `Binj_ss`, which no longer exists.
-#   * `acshort-gmsum` stays RETIRED. `GMSUM` is a netlist token again, so
-#     `add_cap()` would no longer refuse it -- but #234 retired it for the
-#     stronger of its two reasons as well: the row never resolved a pole or a
-#     zero (max |dT| 0.003 dB over 0.01 Hz - 1 GHz, below the 0.02 dB
-#     numerical floor, `design/softstart_injection_compensation.md` section 1).
-#     A row that returns a null result at ten times the cost of the guard that
-#     replaced it is not worth re-running merely because its target exists
-#     again. If a later record needs it, restoring it is one line here.
-#
-# `sim/soft-start-loop-gain/records/20260910-015601-2387ece.md` is untouched
-# either way: it was measured against the UNCASCODED device-level chain, and
-# both rows were real measurements for that netlist.
+# `acshort-gmsum` (`GMSUM`, the mirror node, AC-shorted to VIN) stays
+# retired. Against the device-level chain it never resolved a pole or a
+# zero: max |dT| 0.003 dB over 0.01 Hz - 1 GHz, below the 0.02 dB numerical
+# floor -- measured in section 1 of that document. `GMSUM` is a netlist
+# token again, so `add_cap()` would no longer refuse it; the row is absent
+# because the measurement was null.
 ATTRIBUTIONS = (
     ("acopen-fb-inj", "XMgmc_ss's drain AC-opened from FB",
      lambda t: nv.ac_open(t, "XMgmc_ss", "FB", "acopeninj")),
@@ -694,6 +647,31 @@ FB_CAP_LADDER_F = (10e-15, 100e-15, 1e-12, 3e-12, 10e-12, 30e-12, 100e-12,
                    300e-12, 1e-9)
 
 
+def curve_difference(num: list[tuple[float, float, float]],
+                     den: list[tuple[float, float, float]]):
+    """(f, d|T| dB, dphase deg) at every sample two T(f) curves share, or ``None``.
+
+    ``num``/``den`` are ``run_curve`` outputs (f, |T| dB, phase deg) for two
+    decks. The whole pair is checked against one frequency tolerance BEFORE
+    any difference is taken, and every number reported for that pair -- the
+    extrema, the pole/zero fit and the fixed-frequency table -- is read from
+    this one sequence (#964), so a pair one of them refuses, none of them
+    reports. ``None`` when either curve is empty, their lengths differ, or
+    any sample's frequencies disagree.
+
+    Each row carries ``num``'s frequency, ``|T_num| - |T_den|`` in dB and
+    ``phase_num - phase_den`` in degrees.
+    """
+    if len(num) != len(den) or not num:
+        return None
+    out = []
+    for (fa, ma, pa), (fb_, mb, pb) in zip(num, den):
+        if abs(fa - fb_) > 1e-9 * max(fa, 1.0):
+            return None
+        out.append((fa, ma - mb, pa - pb))
+    return out
+
+
 def _sub(curve: list[tuple[float, float, float]], n: int = 160):
     """Log-uniform subsample of a T(f) curve, for the fit below."""
     if len(curve) <= n:
@@ -702,28 +680,25 @@ def _sub(curve: list[tuple[float, float, float]], n: int = 160):
     return [curve[int(i * step)] for i in range(n)]
 
 
-def fit_pole_zero(num: list[tuple[float, float, float]],
-                  den: list[tuple[float, float, float]]):
-    """Fit ``k*(1+jf/fz)/(1+jf/fp)`` to the ratio of two measured T(f) curves.
+def fit_pole_zero(pts):
+    """Fit ``k*(1+jf/fz)/(1+jf/fp)`` to one ``curve_difference`` sequence.
 
-    ``num``/``den`` are ``run_curve`` outputs (f, |T| dB, phase deg) for two
-    decks that differ in exactly one coupling. Their ratio is, for a single
-    added R-C on a node, exactly one pole and one zero, so this fit is a
-    statement the data can refute: the residual is reported alongside the fit
-    and a bad residual means the single-pole/zero reading is wrong, not that
-    the numbers should be trusted anyway.
+    ``pts`` is what `curve_difference` made of two decks that differ in
+    exactly one coupling: (f, d|T| dB, dphase deg) per shared sample. Their
+    ratio is, for a single added R-C on a node, exactly one pole and one
+    zero, so this fit is a statement the data can refute: the residual is
+    reported alongside the fit and a bad residual means the
+    single-pole/zero reading is wrong, not that the numbers should be
+    trusted anyway.
 
-    Returns ``(k_db, fz, fp, rms_residual_db_deg)`` or ``None`` if the two
-    curves do not share a frequency axis.
+    Returns ``(k_db, fz, fp, rms_residual_db_deg)`` or ``None`` for an
+    incomparable pair (``pts`` is ``None``). The subsample is taken from the
+    validated sequence, so it can no longer step over a sample the
+    full-axis check would have refused.
     """
-    a, b = _sub(num), _sub(den)
-    if len(a) != len(b) or not a:
+    if not pts:
         return None
-    pts = []
-    for (fa, ma, pa), (fb_, mb, pb) in zip(a, b):
-        if abs(fa - fb_) > 1e-9 * max(fa, 1.0):
-            return None
-        pts.append((fa, ma - mb, pa - pb))
+    pts = _sub(pts)
     lo = min(f for f, _, _ in pts if f > 0)
     hi = max(f for f, _, _ in pts)
     k_db = pts[0][1]
@@ -758,35 +733,36 @@ def fit_pole_zero(num: list[tuple[float, float, float]],
     return k_db, best[1], best[2], math.sqrt(best[0])
 
 
-def curve_extremes(num, den):
-    """Largest |dB| and |deg| difference between two aligned T(f) curves.
+def curve_extremes(pts):
+    """Largest |dB| and |deg| difference in one ``curve_difference`` sequence.
 
-    Returned as ``(max_dmag_db, f_at_max_dmag, max_dphase_deg, f_at_max)``.
-    This is the primary, model-free number for a sensitivity case: the
-    pole/zero fit below is an interpretation of it, and if this is at the
-    numerical floor there is nothing to interpret.
+    Returned as ``(max_dmag_db, f_at_max_dmag, max_dphase_deg, f_at_max)``,
+    or ``None`` for an incomparable pair (``pts`` is ``None``). This is the
+    primary, model-free number for a sensitivity case: the pole/zero fit
+    above is an interpretation of it, and if this is at the numerical floor
+    there is nothing to interpret.
     """
-    if len(num) != len(den) or not num:
+    if not pts:
         return None
     best_m = best_p = (0.0, 0.0)
-    for (fa, ma, pa), (fb, mb, pb) in zip(num, den):
-        if abs(fa - fb) > 1e-9 * max(fa, 1.0):
-            return None
-        if abs(ma - mb) > abs(best_m[0]):
-            best_m = (ma - mb, fa)
-        if abs(pa - pb) > abs(best_p[0]):
-            best_p = (pa - pb, fa)
+    for f, dm, dp in pts:
+        if abs(dm) > abs(best_m[0]):
+            best_m = (dm, f)
+        if abs(dp) > abs(best_p[0]):
+            best_p = (dp, f)
     return best_m[0], best_m[1], best_p[0], best_p[1]
 
 
-def delta_table(num, den, decades=(1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7)):
-    """|T| and phase difference between two curves at fixed frequencies."""
-    out = []
-    for target in decades:
-        best = min(num, key=lambda r: abs(math.log10(max(r[0], 1e-12)) - math.log10(target)))
-        mate = min(den, key=lambda r: abs(r[0] - best[0]))
-        out.append((best[0], best[1] - mate[1], best[2] - mate[2]))
-    return out
+def delta_table(pts, decades=(1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7)):
+    """|T| and phase difference at fixed frequencies, nearest sample in log f.
+
+    One ``(f, d|T| dB, dphase deg)`` row per decade, or ``None`` for an
+    incomparable pair (``pts`` is ``None``).
+    """
+    if not pts:
+        return None
+    return [min(pts, key=lambda r: abs(math.log10(max(r[0], 1e-12)) - math.log10(t)))
+            for t in decades]
 
 
 # ---------------------------------------------------------------------------
@@ -841,26 +817,39 @@ def run_loop_stability_here(args, workdir: Path, logdir: Path, corners, temps,
     rerun_dir = REPO_ROOT / "sim" / ".work" / "loop-stability" / m.group(1)
     if not rerun_dir.is_dir():
         return None, f"the re-run left no logs at {rerun_dir}"
-    rows: dict[tuple, dict] = {}
+    # Both attempts' raw logs are evidence and are kept whole -- including a
+    # retried corner's first attempt, which is NOT what was accepted.
     dest = logdir / "loop-stability-rerun"
     dest.mkdir(parents=True, exist_ok=True)
     for log in sorted(rerun_dir.glob("*.log")):
         shutil.copyfile(log, dest / log.name)
-        corner_id = log.stem
-        for line in log.read_text().splitlines():
-            if not line.startswith("ROW "):
-                continue
-            f = loop_margin.parse_row_fields(line)
-            rows[(corner_id, float(f["ceff_f"]), float(f["esr_ohm"]))] = {
-                "vout_v": parse_opt_float(f["vout_v"]),
-                "f0_hz": parse_opt_float(f["f0_hz"]),
-                "pm_deg": (None if parse_opt_float(f["phase_at_f0_deg"]) is None
-                           else 180.0 + parse_opt_float(f["phase_at_f0_deg"])),
-                "gm_db": (math.inf if parse_opt_float(f["gain_at_f180_db"]) is None
-                          else -parse_opt_float(f["gain_at_f180_db"])),
-            }
+    # The reference is the accepted set the re-run itself exposes, never a
+    # selection re-derived here from log filenames (issue #974): a corner
+    # that missed the regulating branch leaves its REJECTED first attempt at
+    # `<corner-id>.log` and its retry at `<corner-id>_dcseed.log`, so by
+    # filename the rejected rows answer to the real corner id and the
+    # accepted retry answers to none. The re-run has already applied the one
+    # VOUT test that decides, at full precision; nothing is inferred here if
+    # it exposed nothing.
+    exposed = rerun_dir / ACCEPTED_ROWS_FILENAME
+    if not exposed.is_file():
+        return None, (f"the re-run exposed no accepted rows at {exposed}; its logs "
+                      "are kept, but which attempt counted is not theirs to say")
+    try:
+        with exposed.open() as fh:
+            accepted = json.load(fh)
+    except ValueError as exc:
+        return None, f"the re-run's accepted rows at {exposed} do not parse: {exc}"
+    rows: dict[tuple, dict] = {}
+    for rec in accepted:
+        rows[(rec["corner_id"], float(rec["ceff_f"]), float(rec["esr_ohm"]))] = {
+            "vout_v": float(rec["vout_v"]),
+            "f0_hz": None if rec["f0_hz"] is None else float(rec["f0_hz"]),
+            "pm_deg": None if rec["pm_deg"] is None else float(rec["pm_deg"]),
+            "gm_db": float(rec["gm_db"]),
+        }
     if not rows:
-        return None, "the re-run produced no ROW lines"
+        return None, "the re-run accepted no rows"
     return rows, None
 
 
@@ -887,7 +876,15 @@ def read_committed_ls_matrix() -> dict[tuple, dict]:
 
 
 def compare_anchor(anchor_rows: list[Row], other: dict[tuple, dict]):
-    """Join this experiment's anchor rows against a loop-stability matrix."""
+    """Join this experiment's anchor rows against a loop-stability matrix.
+
+    One ``(row, ref, dPM, dGM, df0/f0, crossing_mismatch)`` tuple per shared
+    (corner, C_eff, ESR) point. ``dGM`` is the shared ``record_compare.delta``
+    (issue #630), not a subtraction of this bench's own: two infinite gain
+    margins are 0 dB apart, and a finite-vs-infinite pair has no numeric
+    delta at all -- that pair is carried in ``crossing_mismatch`` instead of
+    being dropped from the comparison (issue #900).
+    """
     deltas = []
     for r in anchor_rows:
         ref = other.get((r.corner_id, r.ceff_f, r.esr_ohm))
@@ -895,24 +892,50 @@ def compare_anchor(anchor_rows: list[Row], other: dict[tuple, dict]):
             continue
         dpm = (None if r.pm_deg is None or ref["pm_deg"] is None
                else r.pm_deg - ref["pm_deg"])
-        dgm = (None if math.isinf(r.gm_db) or math.isinf(ref["gm_db"])
-               else r.gm_db - ref["gm_db"])
+        dgm = delta(ref["gm_db"], r.gm_db)
         df0 = (None if r.f0_hz is None or not ref["f0_hz"]
                else (r.f0_hz - ref["f0_hz"]) / ref["f0_hz"])
-        deltas.append((r, ref, dpm, dgm, df0))
+        deltas.append((r, ref, dpm, dgm, df0,
+                       gm_crossing_mismatch(r.gm_db, ref["gm_db"])))
     return deltas
 
 
 def xcheck_verdict(deltas):
-    """(ok, worst dPM, worst dGM, worst relative df0, n compared)."""
+    """(ok, worst dPM, worst dGM, worst relative df0, n compared, crossing mismatches).
+
+    ``crossing mismatches`` are the shared points where exactly one side's
+    gain margin is infinite: this sweep found a -180 deg crossing in band
+    and the reference did not, or the reverse. No dB budget covers such a
+    pair, so one of them makes the verdict DISAGREES however small every
+    finite delta is. They have no numeric ``dGM``, so they are not in the
+    worst-``dGM`` figure.
+    """
     if not deltas:
-        return False, None, None, None, 0
+        return False, None, None, None, 0, []
     wpm = max((abs(d[2]) for d in deltas if d[2] is not None), default=0.0)
     wgm = max((abs(d[3]) for d in deltas if d[3] is not None), default=0.0)
     wf0 = max((abs(d[4]) for d in deltas if d[4] is not None), default=0.0)
+    mism = [d for d in deltas if d[5]]
     ok = (wpm <= XCHECK_PM_TOL_DEG and wgm <= XCHECK_GM_TOL_DB
-          and wf0 <= XCHECK_F0_TOL_FRAC)
-    return ok, wpm, wgm, wf0, len(deltas)
+          and wf0 <= XCHECK_F0_TOL_FRAC and not mism)
+    return ok, wpm, wgm, wf0, len(deltas), mism
+
+
+def print_xcheck(label: str, verdict) -> None:
+    """Print one anchor comparison's console summary and its crossing mismatches."""
+    ok, wpm, wgm, wf0, n, mism = verdict
+    if not n:
+        print(f"  {label} : 0 shared points: this grid shares no "
+              f"(corner, C_eff, ESR) with the cross-check")
+        return
+    print(f"  {label} : {n} shared points, worst |dPM| {wpm:.3f} deg, "
+          f"|dGM| {wgm:.3f} dB, |df0| {100 * wf0:.3f}%, "
+          f"{len(mism)} GM crossing mismatch{'' if len(mism) == 1 else 'es'}"
+          f" -> {'AGREES' if ok else 'DISAGREES'}")
+    for d in mism[:XCHECK_MISMATCH_SHOWN]:
+        print(f"    {gm_mismatch_at(d[0], d[1]['gm_db'])}")
+    if len(mism) > XCHECK_MISMATCH_SHOWN:
+        print(f"    ... and {len(mism) - XCHECK_MISMATCH_SHOWN} more")
 
 
 # ---------------------------------------------------------------------------
@@ -1330,18 +1353,12 @@ def main() -> int:
         else:
             xcheck["here"] = compare_anchor(anchor_rows, here_rows)
             xcheck["here_verdict"] = xcheck_verdict(xcheck["here"])
-            ok, wpm, wgm, wf0, n = xcheck["here_verdict"]
-            print(f"  same-host re-run : {n} shared points, worst |dPM| "
-                  f"{wpm:.3f} deg, |dGM| {wgm:.3f} dB, |df0| {100 * wf0:.3f}% "
-                  f"-> {'AGREES' if ok else 'DISAGREES'}")
+            print_xcheck("same-host re-run", xcheck["here_verdict"])
         committed = read_committed_ls_matrix()
         if committed:
             xcheck["committed"] = compare_anchor(anchor_rows, committed)
             xcheck["committed_verdict"] = xcheck_verdict(xcheck["committed"])
-            ok, wpm, wgm, wf0, n = xcheck["committed_verdict"]
-            print(f"  committed record : {n} shared points, worst |dPM| "
-                  f"{wpm:.3f} deg, |dGM| {wgm:.3f} dB, |df0| {100 * wf0:.3f}% "
-                  f"-> {'AGREES' if ok else 'DISAGREES'}")
+            print_xcheck("committed record", xcheck["committed_verdict"])
 
     # --- summary -----------------------------------------------------------
     print()
@@ -1408,10 +1425,8 @@ def run_attribution(worst: Row, grid, pdk, netlists, args, workdir: Path,
                     logdir: Path, rows: list[Row]) -> dict:
     """Element-removal sensitivity at the worst device-variant point.
 
-    Runs the SAME operating point -- same corner, same ramp state, same output
-    network -- through the netlist as committed, through the ``binj`` variant
-    (the same ``Binj_ss`` source frozen at its pre-DR-0024 cap sizing), and
-    through one netlist per AC-only coupling removal in ``ATTRIBUTIONS``.
+    Uses the same corner, ramp state and output network for the ``device``
+    and ``binj`` variants and each AC-only coupling removal in ``ATTRIBUTIONS``.
     Every one of those removals is DC-inert by construction (an inductor is a
     short at DC, a capacitor is an open), which is checked here rather than
     asserted: each case's landed VOUT/FB/injection current is reported next to
@@ -1421,10 +1436,7 @@ def run_attribution(worst: Row, grid, pdk, netlists, args, workdir: Path,
     pvt = next(p for p in grid if p.corner_id == worst.corner_id)
     device_text = netlists["device"].read_text()
     cases: list[tuple[str, str, str]] = [
-        ("as-committed",
-         "`Binj_ss` with the DR-0024 MIM-cap resize, exactly as `main` has "
-         "it",
-         device_text)
+        ("as-committed", "`device` variant", device_text)
     ]
     for tag, desc, fn in ATTRIBUTIONS:
         try:
@@ -1432,10 +1444,7 @@ def run_attribution(worst: Row, grid, pdk, netlists, args, workdir: Path,
         except nv.TransformError as exc:
             print(f"  attribution: skipping {tag}: {exc}", file=sys.stderr)
     if "binj" in netlists:
-        cases.append(("binj",
-                       "the same `Binj_ss` source frozen at its "
-                       "pre-DR-0024 cap sizing (commit bfc4a0a)",
-                       netlists["binj"].read_text()))
+        cases.append(("binj", "`binj` variant", netlists["binj"].read_text()))
 
     ssr_values = None if PHASES[worst.phase]["ssr"] is None else [worst.ssr_cmd]
     out: dict = {"worst": worst, "cases": [], "fits": []}
@@ -1472,11 +1481,12 @@ def run_attribution(worst: Row, grid, pdk, netlists, args, workdir: Path,
         for tag in list(curves):
             if tag == "as-committed":
                 continue
-            ext = curve_extremes(base, curves[tag])
+            pts = curve_difference(base, curves[tag])
+            ext = curve_extremes(pts)
             above_floor = ext is not None and (abs(ext[0]) >= ATTR_FLOOR_DB
                                                or abs(ext[2]) >= ATTR_FLOOR_DEG)
-            fit = fit_pole_zero(base, curves[tag]) if above_floor else None
-            deltas = delta_table(base, curves[tag])
+            fit = fit_pole_zero(pts) if above_floor else None
+            deltas = delta_table(pts)
             out["fits"].append({"tag": tag, "fit": fit, "deltas": deltas,
                                 "extremes": ext, "above_floor": above_floor})
             if ext is None:

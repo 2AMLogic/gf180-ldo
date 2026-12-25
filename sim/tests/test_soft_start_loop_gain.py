@@ -8,7 +8,8 @@ parts of ``sim/soft-start-loop-gain/testbench/`` that decide whether a number
 becomes a claim in an evidence record -- the landing rule, the derived
 injection current, the netlist transforms, the ``device``/``binj`` variant
 A/B, the deck template's substitution, the hand-over metrics, the ``klt sim``
-batch front end, and the fact that the margin semantics are *imported* from
+batch front end, the anchor cross-check's treatment of an infinite gain
+margin, and the fact that the margin semantics are *imported* from
 ``sim/harness/loop_margin.py`` (the same single source
 ``sim/loop-stability/`` reads) rather than re-implemented.
 
@@ -30,12 +31,17 @@ selftest, which needs ngspice. Nothing here does: no PDK, no simulator.
 
 from __future__ import annotations
 
+import contextlib
+import csv
 import difflib
+import io
 import math
 import re
 import sys
+import tempfile
 import unittest
 import unittest.mock
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,6 +54,7 @@ sys.path.insert(0, str(_TB))
 import netlist_variants as nv  # noqa: E402
 from harness import klt_grid  # noqa: E402
 from harness import loop_margin  # noqa: E402
+from harness import record_compare  # noqa: E402
 from harness.deck import TOKEN_RE  # noqa: E402
 from harness.loader import load_script  # noqa: E402
 
@@ -95,6 +102,50 @@ def row(**kw) -> "sweep.Row":
     )
     base.update(kw)
     return sweep.Row(**base)
+
+
+def row_from_csv(
+    d: Mapping[str, str],
+    *,
+    num: Callable[[str], float | None],
+    allow_missing_gm: bool,
+) -> "sweep.Row":
+    """Reconstruct a `Row` from one matrix-CSV dict (`csv_row()` read back)."""
+    pm, gm = num(d["phase_margin_deg"]), num(d["gain_margin_db"])
+    if gm is None and not allow_missing_gm:
+        raise ValueError("missing gain_margin_db")
+    return row(
+        corner_id=d["corner_id"], corner=d["process"],
+        temp_c=float(d["temp_c"]), vin_v=float(d["vin_v"]),
+        iload_a=float(d["iload_ma"]) * 1e-3,
+        ceff_f=float(d["ceff_uf"]) * 1e-6, esr_ohm=float(d["esr_ohm"]),
+        vout_v=float(d["vout_v"]), dcgain_db=float(d["dc_loop_gain_db"]),
+        f0_hz=num(d["f_crossover_hz"]),
+        phase_at_f0_deg=None if pm is None else pm - 180.0,
+        f180_hz=num(d["f_180_hz"]),
+        gain_at_f180_db=None if gm is None or math.isinf(gm) else -gm,
+        resurgence_db=num(d["resurgence_db"]),
+        variant=d["variant"], phase=d["phase"],
+        ssr_cmd=d["ssr_cmd"], ssr_v=float(d["ssr_v"]),
+        fb_v=float(d["fb_v"]), isup_a=float(d["isup_ma"]) * 1e-3,
+        load_model=d["load_model"], rload_ohm=float(d["rload_ohm"]),
+    )
+
+
+def anchor_deltas(*pairs: tuple[float, float]) -> list[tuple]:
+    """`compare_anchor` over (anchor gain margin, reference gain margin) pairs.
+
+    `inf` on either side is that sweep's "no -180 deg crossing in band".
+    Each pair gets its own corner so the points stay distinct.
+    """
+    rows = [row(corner_id=f"c{i}_27c_3.30v", phase="anchor", ssr_cmd="free",
+                f180_hz=None if math.isinf(a) else 1e6,
+                gain_at_f180_db=None if math.isinf(a) else -a)
+            for i, (a, _) in enumerate(pairs)]
+    other = {(r.corner_id, r.ceff_f, r.esr_ohm):
+             {"vout_v": 1.8, "f0_hz": 1e5, "pm_deg": 60.0, "gm_db": g}
+             for r, (_, g) in zip(rows, pairs)}
+    return sweep.compare_anchor(rows, other)
 
 
 class TestMarginSemanticsAreNotForked(unittest.TestCase):
@@ -782,10 +833,536 @@ class TestCrossCheckTolerance(unittest.TestCase):
 
     def test_a_delta_inside_the_budget_agrees_and_outside_it_does_not(self):
         def d(pm):
-            return (None, {"pm_deg": 0.0}, pm, 0.0, 0.0)
+            return (row(phase="anchor"), {"pm_deg": 0.0}, pm, 0.0, 0.0, False)
         self.assertTrue(sweep.xcheck_verdict([d(1.9)])[0])
         self.assertFalse(sweep.xcheck_verdict([d(2.1)])[0])
         self.assertFalse(sweep.xcheck_verdict([])[0])
+
+
+class TestCrossCheckEmptyJoin(unittest.TestCase):
+    """An attempted comparison that shares no point is reported, not crashed on or dropped (#905)."""
+
+    HERE_LABEL = "Same host, same session, same ngspice binary"
+    COMMITTED_LABEL = "Against the committed record `20260906-071437-fff0bf0`"
+    COMMITTED_HEAD = "`20260906-071437-fff0bf0`, compared above"
+    HERE_CLAIM = "is a stronger check than either"
+
+    def anchor(self, ceff_f: float) -> "sweep.Row":
+        return row(corner_id="ff_-40c_2.97v", corner="ff", temp_c=-40.0,
+                   vin_v=2.97, iload_a=sweep.RATED_LOAD_A, ceff_f=ceff_f,
+                   esr_ohm=0.001, f0_hz=1e5, phase_at_f0_deg=-121.0,
+                   f180_hz=5e6, gain_at_f180_db=-10.0, phase="anchor",
+                   ssr_cmd="free", load_model="ideal-sink-50mA",
+                   rload_ohm=sweep.OPEN_LOAD_OHM)
+
+    @staticmethod
+    def reference() -> dict:
+        return {("ff_-40c_2.97v", 1e-6, 0.001):
+                {"vout_v": 1.8, "f0_hz": 1e5, "pm_deg": 60.0, "gm_db": 10.0}}
+
+    def join(self, ceff_f: float) -> list:
+        return sweep.compare_anchor([self.anchor(ceff_f)], self.reference())
+
+    @staticmethod
+    def console(label: str, deltas: list) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sweep.print_xcheck(label, sweep.xcheck_verdict(deltas))
+        return out.getvalue()
+
+    @staticmethod
+    def section(**xcheck) -> str:
+        for key in ("here", "committed"):
+            if key in xcheck:
+                xcheck[f"{key}_verdict"] = sweep.xcheck_verdict(xcheck[key])
+        return sweep.record.xcheck_section(xcheck)
+
+    def test_both_console_call_sites_go_through_the_one_formatter(self):
+        src = (_TB / "sweep.py").read_text()
+        self.assertIn('print_xcheck("same-host re-run", xcheck["here_verdict"])', src)
+        self.assertIn('print_xcheck("committed record", xcheck["committed_verdict"])', src)
+        self.assertEqual(src.count("{wpm:.3f}"), 1)
+
+    def test_an_anchor_off_the_reference_grid_joins_nothing_and_one_on_it_joins_one(self):
+        self.assertEqual(self.join(2.2e-6), [])
+        self.assertEqual(len(self.join(1e-6)), 1)
+
+    def test_two_empty_comparisons_each_say_so_on_the_console(self):
+        for label in ("same-host re-run", "committed record"):
+            with self.subTest(label=label):
+                line = self.console(label, self.join(2.2e-6))
+                self.assertIn(f"  {label} : 0 shared points", line)
+                self.assertNotIn("AGREES", line)
+                self.assertNotIn("worst |dPM|", line)
+
+    def test_two_empty_comparisons_each_say_so_in_the_record(self):
+        md = self.section(here=self.join(2.2e-6), committed=self.join(2.2e-6))
+        self.assertEqual(md.count("0 shared points"), 2)
+        self.assertIn("produced no shared points", md)
+        for label in (self.HERE_LABEL, self.COMMITTED_LABEL):
+            with self.subTest(label=label):
+                self.assertIn(f"**{label}** -- **0 shared points**", md)
+        self.assertNotIn("AGREES", md)
+        self.assertNotIn("worst |dPM|", md)
+        self.assertNotIn(self.COMMITTED_HEAD, md)
+        self.assertNotIn(self.HERE_CLAIM, md)
+
+    def test_one_matching_reference_keeps_its_count_deltas_and_verdict_on_the_console(self):
+        line = self.console("committed record", self.join(1e-6))
+        self.assertIn("  committed record : 1 shared points, worst |dPM| 1.000 deg, "
+                      "|dGM| 0.000 dB, |df0| 0.000%, 0 GM crossing mismatches -> AGREES", line)
+        other = self.console("same-host re-run", self.join(2.2e-6))
+        self.assertIn("  same-host re-run : 0 shared points", other)
+        self.assertNotIn("AGREES", other)
+
+    def test_one_matching_reference_keeps_its_count_deltas_and_verdict_in_the_record(self):
+        md = self.section(here=self.join(2.2e-6), committed=self.join(1e-6))
+        self.assertIn(f"**{self.COMMITTED_LABEL}** -- 1 shared (corner, C_eff, "
+                      "ESR) points at 50 mA:", md)
+        self.assertIn("- worst |dPM| **1.000 deg**", md)
+        self.assertIn("- **verdict: AGREES**", md)
+        self.assertEqual(md.count("0 shared points"), 1)
+        self.assertIn(f"**{self.HERE_LABEL}** -- **0 shared points**", md)
+        self.assertIn(self.COMMITTED_HEAD, md)
+        self.assertNotIn(self.HERE_CLAIM, md)
+
+    def test_the_record_conclusion_claims_only_the_comparisons_that_yielded_evidence(self):
+        empty, matched = self.join(2.2e-6), self.join(1e-6)
+        both = self.section(here=matched, committed=matched)
+        self.assertIn(self.COMMITTED_HEAD + "; and the same-host re-run", both)
+        self.assertIn(self.HERE_CLAIM, both)
+        only_committed = self.section(error="the re-run produced no ROW lines",
+                                      committed=matched)
+        self.assertIn(self.COMMITTED_HEAD + ".", only_committed)
+        self.assertNotIn(self.HERE_CLAIM, only_committed)
+        only_here = self.section(here=matched)
+        self.assertNotIn("compared above", only_here)
+        self.assertIn(self.HERE_CLAIM, only_here)
+        neither = self.section(error="the re-run produced no ROW lines",
+                               committed=empty)
+        self.assertNotIn("compared above", neither)
+        self.assertNotIn(self.HERE_CLAIM, neither)
+
+    def test_a_same_host_error_beside_an_attempted_committed_comparison(self):
+        md = self.section(error="the re-run produced no ROW lines",
+                          committed=self.join(2.2e-6))
+        self.assertIn("The same-host re-run could not be made: the re-run "
+                      "produced no ROW lines.", md)
+        self.assertNotIn(self.HERE_LABEL, md)
+        self.assertEqual(md.count("0 shared points"), 1)
+        self.assertIn(f"**{self.COMMITTED_LABEL}** -- **0 shared points**", md)
+
+    def test_a_skipped_cross_check_still_says_not_run(self):
+        md = self.section(skipped=True)
+        self.assertIn("**Not run** (`--skip-crosscheck`, or no anchor phase in "
+                      "this run)", md)
+        self.assertNotIn("0 shared points", md)
+
+    def test_a_missing_committed_matrix_still_says_nothing_about_it(self):
+        for xcheck in ({"here": self.join(1e-6)},
+                       {"error": "the re-run produced no ROW lines"}):
+            with self.subTest(xcheck=list(xcheck)):
+                md = self.section(**xcheck)
+                self.assertNotIn(self.COMMITTED_LABEL, md)
+                self.assertNotIn("0 shared points", md)
+                self.assertNotIn("produced no shared points", md)
+                self.assertNotIn(self.COMMITTED_HEAD, md)
+
+
+class TestAnchorGainMarginDelta(unittest.TestCase):
+    """The anchor's gain-margin comparison against a margin of `inf` (#900).
+
+    `inf` means that sweep found no -180 deg crossing in band. Two of them
+    agree; one against a finite margin is a different loop, with no dB delta
+    at all. The comparison used to drop every pair containing `inf` and
+    report the maximum of the rest as 0 dB -- so a 9 dB margin against
+    `inf`, in either direction, came out AGREES.
+    """
+
+    def test_the_gain_margin_delta_is_the_shared_record_compare_delta(self):
+        self.assertIs(sweep.delta, record_compare.delta)
+        self.assertEqual(anchor_deltas((9.0, 12.0))[0][3], -3.0)
+        self.assertEqual(anchor_deltas((12.0, 11.5))[0][3], 0.5)
+
+    def test_ordinary_finite_pairs_are_judged_by_the_db_budget(self):
+        self.assertFalse(sweep.xcheck_verdict(anchor_deltas((9.0, 12.0)))[0])
+        self.assertTrue(sweep.xcheck_verdict(anchor_deltas((12.0, 11.5)))[0])
+
+    def test_two_infinite_margins_are_zero_db_apart_and_agree(self):
+        ok, _wpm, wgm, _wf0, n, mism = sweep.xcheck_verdict(
+            anchor_deltas((math.inf, math.inf)))
+        self.assertEqual((ok, wgm, n, mism), (True, 0.0, 1, []))
+
+    def test_a_finite_margin_against_infinity_disagrees_in_either_direction(self):
+        for anchor_gm, ref_gm in ((9.0, math.inf), (math.inf, 9.0)):
+            with self.subTest(anchor=anchor_gm, ref=ref_gm):
+                (d,) = anchor_deltas((anchor_gm, ref_gm))
+                ok, _wpm, wgm, _wf0, n, mism = sweep.xcheck_verdict([d])
+                self.assertIsNone(d[3])
+                self.assertEqual((ok, wgm, n), (False, 0.0, 1))
+                self.assertEqual(mism, [d])
+                here, there = (("9.00", "inf") if math.isinf(ref_gm)
+                               else ("inf", "9.00"))
+                self.assertEqual(sweep.gm_mismatch_at(d[0], d[1]["gm_db"]),
+                                 f"`c0_27c_3.30v` / 1uF_100mohm -- this record "
+                                 f"{here} dB, that one {there} dB")
+
+    def test_a_mixed_pair_disagrees_beside_a_finite_pair_within_tolerance(self):
+        d = anchor_deltas((9.0, math.inf), (12.0, 11.5))
+        ok, _wpm, wgm, _wf0, n, mism = sweep.xcheck_verdict(d)
+        self.assertEqual((ok, wgm, n), (False, 0.5, 2))
+        self.assertEqual([x[0].corner_id for x in mism], ["c0_27c_3.30v"])
+
+
+class TestAnchorCrossingMismatchIsReported(unittest.TestCase):
+    """The console line and the record section both name the mismatch (#900)."""
+
+    MISMATCH_AT_C0 = "`c0_27c_3.30v` / 1uF_100mohm -- this record 9.00 dB, that one inf dB"
+
+    @staticmethod
+    def section(deltas):
+        return sweep.record.xcheck_section(
+            {"here": deltas, "here_verdict": sweep.xcheck_verdict(deltas)})
+
+    @staticmethod
+    def console(deltas):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sweep.print_xcheck("same-host re-run", sweep.xcheck_verdict(deltas))
+        return out.getvalue()
+
+    def test_the_console_names_the_mismatch_and_disagrees(self):
+        text = self.console(anchor_deltas((9.0, math.inf), (12.0, 11.5)))
+        self.assertIn("2 shared points", text)
+        self.assertIn("1 GM crossing mismatch -> DISAGREES", text)
+        self.assertIn(self.MISMATCH_AT_C0, text)
+        self.assertNotIn("-> AGREES", text)
+
+    def test_the_record_section_names_the_mismatch_and_disagrees(self):
+        md = self.section(anchor_deltas((9.0, math.inf), (12.0, 11.5)))
+        self.assertIn("**gain-margin crossing mismatch at 1 of 2 points**", md)
+        self.assertIn(self.MISMATCH_AT_C0, md)
+        self.assertIn("**verdict: DISAGREES**", md)
+        self.assertNotIn("**verdict: AGREES**", md)
+
+    def test_both_summaries_count_the_mismatches_when_there_are_none(self):
+        deltas = anchor_deltas((12.0, 11.5), (math.inf, math.inf))
+        self.assertIn("0 GM crossing mismatches -> AGREES", self.console(deltas))
+        md = self.section(deltas)
+        self.assertIn("gain-margin crossing mismatches: **0 of 2**", md)
+        self.assertIn("**verdict: AGREES**", md)
+        self.assertNotIn("DISAGREES", md)
+
+    def test_both_summaries_list_a_bounded_number_of_mismatches_and_count_the_rest(self):
+        n = sweep.XCHECK_MISMATCH_SHOWN + 2
+        deltas = anchor_deltas(*[(9.0, math.inf)] * n)
+        verdict = sweep.xcheck_verdict(deltas)
+        self.assertEqual(len(verdict[5]), n)
+        self.assertFalse(verdict[0])
+        md = self.section(deltas)
+        self.assertIn(f"**gain-margin crossing mismatch at {n} of {n} points**", md)
+        self.assertEqual(md.count("this record 9.00 dB"), sweep.XCHECK_MISMATCH_SHOWN)
+        self.assertIn(f"and {n - sweep.XCHECK_MISMATCH_SHOWN} more", md)
+        text = self.console(deltas)
+        self.assertEqual(text.count("this record 9.00 dB"), sweep.XCHECK_MISMATCH_SHOWN)
+        self.assertIn(f"and {n - sweep.XCHECK_MISMATCH_SHOWN} more", text)
+
+
+class TestCommittedRecordCrossCheckReplaysUnchanged(unittest.TestCase):
+    """Record `20260910-015601-2387ece` is the regression baseline (#900).
+
+    Its anchor cross-check is replayed through `compare_anchor` /
+    `xcheck_verdict` from what it committed: the anchor rows of its matrix
+    CSV, the same-host `sim/loop-stability/` re-run's `ROW` logs under
+    `corners/`, and the committed `20260906-071437-fff0bf0` matrix. No
+    simulator runs. The CSV stores PM and GM to two decimals, so the replayed
+    worst movements sit within 0.01 of the record's own (0.009 deg / 0.016 dB
+    and 0.726 deg / 0.252 dB, taken from unrounded values).
+    """
+
+    RECORD = "20260910-015601-2387ece"
+
+    @classmethod
+    def anchor_rows(cls) -> list:
+        def num(tok: str) -> float | None:
+            return None if tok == "" else float(tok)
+
+        rows = []
+        path = _TB.parent / "records" / f"{cls.RECORD}-matrix.csv"
+        with path.open(newline="") as fh:
+            for r in csv.DictReader(fh):
+                if (r["variant"], r["phase"]) != ("device", "anchor"):
+                    continue
+                rows.append(row_from_csv(r, num=num, allow_missing_gm=False))
+        return rows
+
+    @classmethod
+    def same_host_rows(cls) -> dict:
+        """The re-run's ROW lines, reduced by filename as its own run did.
+
+        This record predates the re-run exposing its accepted set (#974), so
+        its evidence is the raw logs alone, and reduced by filename those
+        also carry the two void attempts at `ff_125c_3.63v` -- a corner the
+        anchor has no row at, which is why every shared point below is an
+        accepted one. `run_loop_stability_here` no longer reads the logs;
+        that selection is `TestSameHostReferenceIsTheAcceptedSet`.
+        """
+        out = {}
+        for log in sorted((_TB.parent / "corners" / cls.RECORD
+                           / "loop-stability-rerun").glob("*.log")):
+            for line in log.read_text().splitlines():
+                if not line.startswith("ROW "):
+                    continue
+                f = loop_margin.parse_row_fields(line)
+                phase = loop_margin.parse_opt_float(f["phase_at_f0_deg"])
+                gain = loop_margin.parse_opt_float(f["gain_at_f180_db"])
+                out[(log.stem, float(f["ceff_f"]), float(f["esr_ohm"]))] = {
+                    "f0_hz": loop_margin.parse_opt_float(f["f0_hz"]),
+                    "pm_deg": None if phase is None else 180.0 + phase,
+                    "gm_db": math.inf if gain is None else -gain}
+        return out
+
+    def test_both_comparisons_still_agree_with_no_crossing_mismatch(self):
+        anchor = self.anchor_rows()
+        committed = sweep.read_committed_ls_matrix()
+        self.assertEqual(len(anchor), 620)
+        # The corner whose both attempts the re-run voided is not one the
+        # anchor measured, so the 620 shared points join accepted rows only.
+        self.assertNotIn("ff_125c_3.63v", {r.corner_id for r in anchor})
+        for label, other, n, wpm, wgm, wf0_pct in (
+            ("same host", self.same_host_rows(), 620, 0.013, 0.021, 0.044),
+            ("committed", committed, 496, 0.730, 0.250, 1.457),
+        ):
+            with self.subTest(label):
+                verdict = sweep.xcheck_verdict(sweep.compare_anchor(anchor, other))
+                ok, got_pm, got_gm, got_f0, got_n, mism = verdict
+                self.assertTrue(ok)
+                self.assertEqual((got_n, mism), (n, []))
+                self.assertAlmostEqual(got_pm, wpm, places=3)
+                self.assertAlmostEqual(got_gm, wgm, places=3)
+                self.assertAlmostEqual(100 * got_f0, wf0_pct, places=3)
+
+
+def ls_row(corner_id: str, process: str = "tt", **kw) -> loop_margin.Row:
+    """A `sim/loop-stability/` row: one 50 mA / 1 uF / 1 mOhm point."""
+    base = dict(corner=process, temp_c=27.0, vin_v=3.3, iload_a=0.05, ceff_f=1e-6,
+                esr_ohm=0.001, vout_v=1.8, dcgain_db=138.0, f0_hz=3e5,
+                phase_at_f0_deg=-130.0, f180_hz=8e5, gain_at_f180_db=-12.0,
+                f0_rising_hz=None, resurgence_db=None)
+    base.update(kw)
+    return _ls.Row(corner_id=corner_id, **base)
+
+
+def ls_row_line(r: loop_margin.Row) -> str:
+    """The ``ROW`` line a loop-stability deck echoes for one point."""
+    def opt(v):
+        return "" if v is None else repr(v)
+    return ("ROW "
+            f"iload_a={r.iload_a:g} ceff_f={r.ceff_f:g} esr_ohm={r.esr_ohm:g} "
+            f"vout_v={r.vout_v:g} dcgain_db={r.dcgain_db:g} f0_hz={opt(r.f0_hz)} "
+            f"phase_at_f0_deg={opt(r.phase_at_f0_deg)} f180_hz={opt(r.f180_hz)} "
+            f"gain_at_f180_db={opt(r.gain_at_f180_db)} "
+            f"f0_rising_hz={opt(r.f0_rising_hz)} resurgence_db={opt(r.resurgence_db)}\n")
+
+
+class TestSameHostReferenceIsTheAcceptedSet(unittest.TestCase):
+    """The same-host reference is what the re-run ACCEPTED, by corner id (#974).
+
+    `run_loop_stability_here` re-runs `sim/loop-stability/` as a subprocess
+    and joins this bench's anchor rows against the result. A corner that
+    missed the regulating DC branch leaves its REJECTED first attempt at
+    `<corner>.log` and its seeded retry at `<corner>_dcseed.log`, so a
+    reference re-derived from the logs by filename admits the rejected rows
+    under the real corner id and can never match the retry. Record
+    `20260910-015601-2387ece` is the reproduction: `ff_125c_3.63v` failed both
+    attempts at VOUT 1.56863 V, and the filename-based reader handed back its
+    20 rejected rows beside the 620 accepted ones -- harmless there only
+    because the anchor has no row at that corner. The reference is now the
+    accepted set the re-run itself exposes; the logs are copied as evidence
+    only.
+
+    The subprocess is stubbed and the scratch directory is built with the
+    loop-stability sweep's own `write_accepted_rows`, so writer and reader
+    are exercised as the two scripts use them. No simulator runs.
+    """
+
+    RERUN = "20260910-023846-2387ece"       # the archived re-run's own id
+    PLAIN = "tt_27c_3.30v"
+    MISSED = "ff_125c_3.63v"
+    CFG = (1e-6, 0.001)
+    REJECTED_VOUT = 1.56863
+
+    def setUp(self):
+        self.plain = ls_row(self.PLAIN, phase_at_f0_deg=-134.673456789123,
+                            gain_at_f180_db=-10.854512345678, f0_hz=308807.123456789)
+        self.rejected = ls_row(self.MISSED, "ff", temp_c=125.0, vin_v=3.63,
+                               vout_v=self.REJECTED_VOUT, phase_at_f0_deg=-110.5,
+                               gain_at_f180_db=-7.25, f0_hz=250000.5)
+        self.seeded = ls_row(self.MISSED, "ff", temp_c=125.0, vin_v=3.63,
+                             phase_at_f0_deg=-129.543210987654,
+                             gain_at_f180_db=-20.751234567891, f0_hz=410000.25)
+
+    def _rerun(self, tmp: Path, *, retry_lands: bool, expose: bool = True):
+        """Replay the cross-check against a re-run whose ``MISSED`` corner missed.
+
+        ``retry_lands``: its seeded retry settled, so the corner is accepted
+        under its own id; otherwise both attempts are void. ``expose=False``
+        leaves no accepted-rows file behind, as a sweep older than #974 does.
+        Returns ``(rows, error, the copied-evidence directory)``.
+        """
+        rerun = tmp / "sim" / ".work" / "loop-stability" / self.RERUN
+        rerun.mkdir(parents=True)
+        (rerun / f"{self.PLAIN}.log").write_text(ls_row_line(self.plain))
+        (rerun / f"{self.MISSED}.log").write_text(ls_row_line(self.rejected))
+        (rerun / f"{self.MISSED}_dcseed.log").write_text(
+            ls_row_line(self.seeded if retry_lands else self.rejected))
+        if expose:
+            _ls.write_accepted_rows(
+                rerun / _ls.ACCEPTED_ROWS_FILENAME,
+                [self.plain, self.seeded] if retry_lands else [self.plain])
+        console = SimpleNamespace(
+            stdout=f"record id : {self.RERUN} (NOT WRITTEN: --no-write)\n",
+            stderr="FATAL: simulation failures:\n", returncode=2)
+        args = SimpleNamespace(supply_tol=0.1, ac_dec=400, jobs=1, in_flight=1)
+        logdir = tmp / "logs"
+        logdir.mkdir()
+        with unittest.mock.patch.object(sweep, "REPO_ROOT", tmp), \
+                unittest.mock.patch.object(sweep.subprocess, "run",
+                                           lambda *a, **k: console), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            rows, err = sweep.run_loop_stability_here(args, tmp / "work", logdir,
+                                                      ["tt", "ff"], [27.0, 125.0])
+        return rows, err, logdir / "loop-stability-rerun"
+
+    def test_a_successful_retry_is_the_reference_at_the_original_corner_id(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows, err, _ = self._rerun(Path(tmpdir), retry_lands=True)
+        self.assertIsNone(err)
+        self.assertEqual(sorted(rows), [(self.MISSED, *self.CFG), (self.PLAIN, *self.CFG)])
+        ref = rows[(self.MISSED, *self.CFG)]
+        self.assertEqual((ref["pm_deg"], ref["gm_db"], ref["f0_hz"]),
+                         (self.seeded.pm_deg, self.seeded.gm_db, self.seeded.f0_hz))
+        # The rejected first attempt at `<corner>.log` is nowhere in it.
+        self.assertNotIn(self.rejected.pm_deg, [r["pm_deg"] for r in rows.values()])
+        self.assertNotIn(self.REJECTED_VOUT, [r["vout_v"] for r in rows.values()])
+
+    def test_two_failed_attempts_supply_no_reference_for_that_corner(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows, err, _ = self._rerun(Path(tmpdir), retry_lands=False)
+        self.assertIsNone(err)
+        self.assertEqual(sorted(rows), [(self.PLAIN, *self.CFG)])
+        self.assertNotIn(self.rejected.pm_deg, [r["pm_deg"] for r in rows.values()])
+        self.assertNotIn(self.REJECTED_VOUT, [r["vout_v"] for r in rows.values()])
+
+    def test_a_valid_corner_of_the_same_partial_run_stays_comparable(self):
+        anchor = sweep.Row(corner_id=self.PLAIN, corner="tt", temp_c=27.0, vin_v=3.3,
+                           iload_a=0.05, ceff_f=1e-6, esr_ohm=0.001, vout_v=1.8,
+                           dcgain_db=138.0, f0_hz=self.plain.f0_hz * 1.0001,
+                           phase_at_f0_deg=self.plain.phase_at_f0_deg - 0.01,
+                           f180_hz=8e5, gain_at_f180_db=self.plain.gain_at_f180_db - 0.02,
+                           f0_rising_hz=None, phase="anchor")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows, err, _ = self._rerun(Path(tmpdir), retry_lands=False)
+        self.assertIsNone(err)
+        ok, wpm, wgm, wf0, n, mism = sweep.xcheck_verdict(sweep.compare_anchor([anchor], rows))
+        self.assertEqual((ok, n, mism), (True, 1, []))
+        self.assertAlmostEqual(wpm, 0.01, places=9)
+        self.assertAlmostEqual(wgm, 0.02, places=9)
+        self.assertAlmostEqual(wf0, 1e-4, places=9)
+
+    def test_without_the_exposed_set_the_logs_are_kept_and_nothing_is_inferred(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows, err, evidence = self._rerun(Path(tmpdir), retry_lands=True, expose=False)
+            kept = sorted(p.name for p in evidence.glob("*.log"))
+            console = (evidence.parent / "loop-stability-rerun.console.log").is_file()
+        self.assertIsNone(rows)
+        self.assertIn(_ls.ACCEPTED_ROWS_FILENAME, err)
+        self.assertEqual(kept, [f"{self.MISSED}.log", f"{self.MISSED}_dcseed.log",
+                                f"{self.PLAIN}.log"])
+        self.assertTrue(console)
+
+    def test_an_exposed_set_with_nothing_in_it_is_an_error_not_an_empty_reference(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            rerun = tmp / "sim" / ".work" / "loop-stability" / self.RERUN
+            rerun.mkdir(parents=True)
+            _ls.write_accepted_rows(rerun / _ls.ACCEPTED_ROWS_FILENAME, [])
+            args = SimpleNamespace(supply_tol=0.1, ac_dec=400, jobs=1, in_flight=1)
+            console = SimpleNamespace(stdout=f"record id : {self.RERUN}\n", stderr="")
+            (tmp / "logs").mkdir()
+            with unittest.mock.patch.object(sweep, "REPO_ROOT", tmp), \
+                    unittest.mock.patch.object(sweep.subprocess, "run",
+                                               lambda *a, **k: console), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rows, err = sweep.run_loop_stability_here(args, tmp / "work", tmp / "logs",
+                                                          ["tt"], [27.0])
+        self.assertIsNone(rows)
+        self.assertIsNotNone(err)
+
+    def test_both_benches_name_the_exposed_set_the_same(self):
+        for mod in (sweep, _ls):
+            self.assertIs(mod.ACCEPTED_ROWS_FILENAME, loop_margin.ACCEPTED_ROWS_FILENAME)
+
+    def test_the_archived_replays_re_run_reproduces_its_reference_bit_for_bit(self):
+        """Record `20260910-015601-2387ece`'s re-run, end to end through the new path.
+
+        Its evidence predates the exposed set, but its accepted corners' raw
+        logs are real ngspice output. Parsed by the sweep's own
+        `rows_from_log` (the VOUT test included), written by
+        `write_accepted_rows` and read back by `run_loop_stability_here`,
+        they must reproduce bit for bit the reference the committed replay
+        fixture reduces from the same logs, and that replay's own verdict.
+        That is the claim that full precision survives the subprocess
+        boundary on real values -- not a claim about any live run. The corner
+        the archived console reports void after both attempts, `ff_125c_3.63v`,
+        is left out of the accepted set by name.
+        """
+        record = TestCommittedRecordCrossCheckReplaysUnchanged
+        archived = _TB.parent / "corners" / record.RECORD / "loop-stability-rerun"
+        void = {"ff_125c_3.63v"}
+        grid = {p.corner_id: p for p in _ls.build_grid(
+            _ls.resolve_corners(list(_ls.PROCESS_CORNERS)), list(_ls.TEMPS_C),
+            _ls.supply_points(_ls.NOMINAL_SUPPLY_V, _ls.SUPPLY_TOL))}
+        accepted = []
+        for log in sorted(archived.glob("*.log")):
+            if log.stem in void or log.stem.endswith("_dcseed"):
+                continue
+            pts, err = _ls.rows_from_log(grid[log.stem], log.read_text(), 10, log)
+            self.assertIsNone(err, log.name)
+            accepted.extend(pts)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            rerun = tmp / "sim" / ".work" / "loop-stability" / record.RECORD
+            rerun.mkdir(parents=True)
+            _ls.write_accepted_rows(rerun / _ls.ACCEPTED_ROWS_FILENAME, accepted)
+            console = SimpleNamespace(
+                stdout=f"record id : {record.RECORD} (NOT WRITTEN: --no-write)\n", stderr="")
+            (tmp / "logs").mkdir()
+            with unittest.mock.patch.object(sweep, "REPO_ROOT", tmp), \
+                    unittest.mock.patch.object(sweep.subprocess, "run",
+                                               lambda *a, **k: console), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rows, err = sweep.run_loop_stability_here(
+                    SimpleNamespace(supply_tol=0.1, ac_dec=400, jobs=1, in_flight=1),
+                    tmp / "work", tmp / "logs", list(_ls.PROCESS_CORNERS), list(_ls.TEMPS_C))
+        self.assertIsNone(err)
+        self.assertEqual(len(rows), 620)
+        self.assertFalse(any(k[0].startswith("ff_125c_3.63v") for k in rows))
+        expected = {k: v for k, v in record.same_host_rows().items()
+                    if k[0] not in void and not k[0].endswith("_dcseed")}
+        self.assertEqual(set(rows), set(expected))
+        for key, ref in expected.items():
+            self.assertEqual((rows[key]["f0_hz"], rows[key]["pm_deg"], rows[key]["gm_db"]),
+                             (ref["f0_hz"], ref["pm_deg"], ref["gm_db"]))
+        ok, wpm, wgm, wf0, n, mism = sweep.xcheck_verdict(
+            sweep.compare_anchor(record.anchor_rows(), rows))
+        self.assertEqual((ok, n, mism), (True, 620, []))
+        self.assertAlmostEqual(wpm, 0.013, places=3)
+        self.assertAlmostEqual(wgm, 0.021, places=3)
+        self.assertAlmostEqual(100 * wf0, 0.044, places=3)
 
 
 class TestPoleZeroFit(unittest.TestCase):
@@ -805,14 +1382,14 @@ class TestPoleZeroFit(unittest.TestCase):
 
     def test_it_recovers_a_known_pole_and_zero(self):
         num, den = self.synth(2e5, 5e4, k_db=0.0)
-        k_db, fz, fp, resid = sweep.fit_pole_zero(num, den)
+        k_db, fz, fp, resid = sweep.fit_pole_zero(sweep.curve_difference(num, den))
         self.assertLess(abs(math.log10(fz / 2e5)), 0.06)
         self.assertLess(abs(math.log10(fp / 5e4)), 0.06)
         self.assertLess(resid, 0.5)
 
     def test_curve_extremes_finds_the_largest_deviation(self):
         num, den = self.synth(2e5, 5e4)
-        dm, f_dm, dp, f_dp = sweep.curve_extremes(num, den)
+        dm, f_dm, dp, f_dp = sweep.curve_extremes(sweep.curve_difference(num, den))
         # H = (1+jf/fz)/(1+jf/fp) tends to fp/fz = 0.25 at high frequency,
         # i.e. -12.04 dB; the extremum is signed, and the check is on its size.
         self.assertLess(abs(abs(dm) - 20 * math.log10(2e5 / 5e4)), 0.5)
@@ -821,8 +1398,145 @@ class TestPoleZeroFit(unittest.TestCase):
 
     def test_mismatched_axes_are_refused_not_interpolated(self):
         num, den = self.synth(2e5, 5e4)
-        self.assertIsNone(sweep.curve_extremes(num, den[:-1]))
-        self.assertIsNone(sweep.fit_pole_zero(num, den[:-1]))
+        pts = sweep.curve_difference(num, den[:-1])
+        self.assertIsNone(pts)
+        self.assertIsNone(sweep.curve_extremes(pts))
+        self.assertIsNone(sweep.fit_pole_zero(pts))
+        self.assertIsNone(sweep.delta_table(pts))
+
+    def test_an_off_axis_sample_the_fit_subsample_skips_is_refused_everywhere(self):
+        base = [(float(f), 0.0, 0.0) for f in range(1, 321)]
+        off = [(10.5, 40.0, 20.0) if f == 10 else (float(f), 0.0, 0.0)
+               for f in range(1, 321)]
+        self.assertNotIn(off[9], sweep._sub(off))
+        pts = sweep.curve_difference(base, off)
+        self.assertIsNone(pts)
+        self.assertIsNone(sweep.curve_extremes(pts))
+        self.assertIsNone(sweep.fit_pole_zero(pts))
+        self.assertIsNone(sweep.delta_table(pts))
+
+    def test_an_empty_comparison_curve_is_incomparable_not_an_error(self):
+        num, _den = self.synth(2e5, 5e4)
+        pts = sweep.curve_difference(num, [])
+        self.assertIsNone(pts)
+        self.assertIsNone(sweep.curve_extremes(pts))
+        self.assertIsNone(sweep.fit_pole_zero(pts))
+        self.assertIsNone(sweep.delta_table(pts))
+
+    def test_aligned_curves_keep_the_seven_fixed_frequency_deltas(self):
+        num, den = self.synth(2e5, 5e4)
+        table = sweep.delta_table(sweep.curve_difference(num, den))
+        self.assertEqual(len(table), 7)
+        for (f, dm, dp), target in zip(table, (1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7),
+                                       strict=True):
+            self.assertEqual(f, min((r[0] for r in num),
+                                    key=lambda g: abs(math.log10(g) - math.log10(target))))
+            h = complex(1, f / 2e5) / complex(1, f / 5e4)
+            self.assertAlmostEqual(dm, 20 * math.log10(abs(h)), places=9)
+            self.assertAlmostEqual(dp, math.degrees(math.atan2(h.imag, h.real)), places=9)
+
+
+class TestAttributionReportsOneVerdictPerPair(unittest.TestCase):
+    """Issue #964: every difference a sensitivity case reports -- the extrema,
+    the pole/zero fit and the fixed-frequency table -- is read from ONE
+    validated pairing of its two curves. A pair the frequency-axis check
+    refuses gets the incomparable diagnostic on the console and in both
+    record tables, and a number nowhere; the above-floor rule still decides
+    when a comparable pair is fitted. Driven through `run_attribution` with
+    every simulator call stubbed, so the shape of `out["fits"]` is the
+    driver's, not the test's.
+    """
+
+    INCOMPARABLE = "*curves not comparable*"
+
+    def _attribute(self) -> tuple[dict, str]:
+        fs = [10 ** (-2 + i / 100) for i in range(900)]
+
+        def pole_zero(f: float) -> tuple[float, float]:
+            h = complex(1, f / 2e5) / complex(1, f / 5e4)
+            return 20 * math.log10(abs(h)), math.degrees(math.atan2(h.imag, h.real))
+
+        base = [(f, 0.0, 0.0) for f in fs]
+        off_axis = list(base)
+        off_axis[9] = (fs[9] * 1.05, 40.0, 20.0)
+        curves = {
+            "as-committed": base,
+            "above-floor": [(f, *pole_zero(f)) for f in fs],
+            "below-floor": [(f, 0.01, 0.05) for f in fs],
+            "off-axis": off_axis,
+            "binj": [],
+        }
+        worst = row()
+        grid = [SimpleNamespace(corner_id=worst.corner_id)]
+        args = SimpleNamespace(ac_dec=int(sweep.AC_DEC))
+        attributions = tuple(
+            (tag, f"{tag} stand-in", lambda t, tag=tag: t + f"* {tag}\n")
+            for tag in ("above-floor", "below-floor", "off-axis"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            netlists = {v: root / f"{v}.spice" for v in ("device", "binj")}
+            for p in netlists.values():
+                p.write_text("stand-in netlist\n")
+            console = io.StringIO()
+            with \
+                    unittest.mock.patch.object(sweep, "REPO_ROOT", root), \
+                    unittest.mock.patch.object(sweep, "ATTRIBUTIONS", attributions), \
+                    unittest.mock.patch.object(sweep, "run_point",
+                                               lambda *a, **k: (grid[0], [worst], None)), \
+                    unittest.mock.patch.object(sweep, "run_curve",
+                                               lambda *a, **k: root / f"{a[-1]}.log"), \
+                    unittest.mock.patch.object(
+                        sweep, "parse_curve",
+                        lambda p: curves[p.name.removeprefix("attr-").removesuffix("-curve.log")]), \
+                    unittest.mock.patch.object(sweep, "run_fb_cap_ladder",
+                                               lambda *a, **k: {"rungs": []}), \
+                    contextlib.redirect_stdout(console):
+                out = sweep.run_attribution(worst, grid, None, netlists, args,
+                                            root, root, [])
+        return out, console.getvalue()
+
+    def test_every_consumer_reads_the_same_pairing(self):
+        out, console = self._attribute()
+        fits = {f["tag"]: f for f in out["fits"]}
+        self.assertEqual(list(fits), ["above-floor", "below-floor", "off-axis", "binj"])
+
+        above = fits["above-floor"]
+        self.assertTrue(above["above_floor"])
+        self.assertEqual(len(above["extremes"]), 4)
+        self.assertLess(above["fit"][3], 0.5)
+        self.assertEqual(len(above["deltas"]), 7)
+
+        below = fits["below-floor"]
+        self.assertFalse(below["above_floor"])
+        self.assertIsNone(below["fit"])
+        self.assertEqual(len(below["deltas"]), 7)
+
+        for tag in ("off-axis", "binj"):
+            self.assertIsNone(fits[tag]["extremes"], tag)
+            self.assertIsNone(fits[tag]["fit"], tag)
+            self.assertIsNone(fits[tag]["deltas"], tag)
+            self.assertFalse(fits[tag]["above_floor"], tag)
+            self.assertIn(f"T(as-committed)/T({tag}): curves not comparable", console)
+
+    def test_the_record_gives_an_incomparable_pair_the_diagnostic_and_no_numbers(self):
+        out, _console = self._attribute()
+        md = sweep.record.attribution_section(out)
+        self.assertEqual(md.count(self.INCOMPARABLE), 4)
+        fixed = md.split("| ratio | d|T| (dB) | dphase (deg) |", 1)[1]
+        rows = {cells(l)[0]: cells(l)[1:] for l in fixed.splitlines()[2:]
+                if l.startswith("|")}
+        self.assertEqual(list(rows), ["`as-committed / above-floor`",
+                                      "`as-committed / below-floor`",
+                                      "`as-committed / off-axis`",
+                                      "`as-committed / binj`"])
+        for tag in ("above-floor", "below-floor"):
+            dm, dp = rows[f"`as-committed / {tag}`"]
+            self.assertEqual(len(dm.split(", ")), 7, tag)
+            self.assertEqual(len(dp.split(", ")), 7, tag)
+            for cell in dm.split(", ") + dp.split(", "):
+                self.assertRegex(cell, r"^[+-]\d+\.\d{3}$", tag)
+        for tag in ("off-axis", "binj"):
+            self.assertEqual(rows[f"`as-committed / {tag}`"], [self.INCOMPARABLE, ""], tag)
 
 
 def hov(**kw) -> "sweep.HovPoint":
@@ -1024,15 +1738,23 @@ class TestHandoverDeck(unittest.TestCase):
         self.assertIn(".options wnflag=1", self.TEMPLATE)
 
     def test_neither_variant_names_the_retired_mirror_node(self):
-        """Issue #239: `has_gmsum`/the `GMSUM_*` substitutions are retired.
+        """Neither rendered deck probes the mirror node, in either variant.
 
-        Pre-#231 `device` was the post-#195 device-level chain and had a real
-        `GMSUM` mirror node; post-#231 it is `Binj_ss`, same as `binj`, and
-        there is no such node in either variant's netlist for a deck to name.
-        An actual PDK run confirmed the pre-fix `device` deck's
-        `v(xdut.xsoftstart.gmsum)` reference did not error but silently
-        produced an empty field -- this is the node-existence check that
-        closes that gap, not just a template-substitution check.
+        Issue #239 retired `has_gmsum`/the `GMSUM_*` substitutions. The node
+        itself is back in one variant: since #246 `device` carries
+        `design/netlist/ldo_softstart.spice`, where `GMSUM` is the gate of
+        `XMgmc_ss`, while `binj` (the ideal `Binj_ss` source, frozen at
+        `bfc4a0a`) has no such node. One template serves both, so the shared
+        `HOV` line cannot carry a field only `device` could answer.
+
+        What must be absent from BOTH rendered decks is any executable
+        reference to the node: the retired `v(xdut.xsoftstart.gmsum)` probe,
+        the `let gmsum_dc` alias it was stored under and the `gmsum_v` field
+        it fed. In `binj` such a reference would hit a node the netlist
+        lacks, and an actual PDK run (issue #239) confirmed ngspice does not
+        fail the run for it: it prints a per-point diagnostic and the field
+        comes out empty. So this is a check on the rendered text itself, not
+        on a run completing.
         """
         dev, binj = self.render("device"), self.render("binj")
         for text in (dev, binj):
@@ -1091,10 +1813,16 @@ class TestHovParsing(unittest.TestCase):
                          set(sweep.HOV_FIELDS))
 
     def test_the_retired_mirror_node_field_is_now_unknown(self):
-        """Issue #239, reconstructed: `gmsum_v` used to be optional (the
-        `device` variant's now-removed `GMSUM` mirror node); with `has_gmsum`
-        retired there is no variant that can legitimately emit it any more,
-        so it must be rejected exactly like any other unknown field."""
+        """`gmsum_v` is an unknown field on the shared `HOV` line.
+
+        It was optional once, reading the `device` variant's `GMSUM` mirror
+        node, and issue #239 retired it. #246 brought the node back, but only
+        to `device`: `binj` has no `GMSUM` to measure, and one line shape
+        parses for both variants. So `HOV_FIELDS` leaves it out, and the
+        strictness that makes a missing field an error makes an extra one an
+        error too -- adding `gmsum_v` to a row that is otherwise valid
+        raises `ValueError` rather than being ignored, the same as any other
+        unknown field."""
         with self.assertRaises(ValueError):
             sweep.parse_hov_fields(self.GOOD + " gmsum_v=2.3")
 
@@ -1306,7 +2034,7 @@ class TestRecordIsAppendOnly(unittest.TestCase):
 class TestSharedLocalGridFlags(unittest.TestCase):
     """The local-grid CLI block comes from ``harness.klt_grid`` (issue #621).
 
-    Static source checks live in ``test_harness.LocalGridCliTests``; this one
+    Static source checks live in ``test_cli.LocalGridCliTests``; this one
     drives the sweep's *real* parser, so a flag the dedup dropped or renamed
     fails here rather than at the top of someone's PVT run.
     """
@@ -1331,6 +2059,400 @@ class TestSharedLocalGridFlags(unittest.TestCase):
                      "--skip-handover", "--explore", "--ac-dec", "--author"):
             self.assertIn(flag, text)
 
+
+def gm_row(gm: float, **kw) -> "sweep.Row":
+    """A `row()` whose gain margin is `gm` dB.
+
+    `inf` is the sweep's own "no -180 deg crossing in band" (`Row.gm_db`):
+    the deck's `meas` found nothing, which is an empty `gain_at_f180_db`.
+    """
+    return row(f180_hz=None if math.isinf(gm) else 1e7,
+               gain_at_f180_db=None if math.isinf(gm) else -gm, **kw)
+
+
+def cells(line: str) -> list[str]:
+    """The cells of one rendered Markdown table row, stripped.
+
+    A row is read by position (`AB_N`, `AB_DPM`, `AB_AT`, `AB_DGM`: the
+    columns "n", "worst dPM", "at", "worst dGM"), so a test on it is a
+    statement about the table's shape as well as its text.
+    """
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+AB_N, AB_DPM, AB_AT, AB_DGM = 2, 3, 4, 5
+
+
+class TestAbGainMarginColumnCountsACrossingMismatch(unittest.TestCase):
+    """A -180 deg crossing only one variant has is reported, not dropped.
+
+    Issue #904. `ab_table` pairs every `device` row with the `binj` row at
+    the same (phase, ramp state, corner, C_eff, ESR). Making a -180 deg
+    crossing appear or disappear is the largest effect the injection element
+    can have on the gain margin, and the "worst dGM" cell used to drop such
+    a pair without a word: it showed the minimum over the pairs with two
+    finite margins, or `n/a` when there were none. The delta is now the
+    shared `record_compare.delta` -- two infinite margins are 0 dB apart,
+    one infinite against one finite is a crossing mismatch with no dB value
+    -- and the cell counts the mismatches beside the minimum whenever there
+    are any.
+    """
+
+    def gm_cell(self, *pairs: tuple[float, float]) -> str:
+        """The "worst dGM" cell over (device GM, binj GM) pairs.
+
+        Each pair gets its own ESR so the points stay distinct, and every
+        point has a measured phase margin.
+        """
+        rows = [gm_row(gm, variant=v, esr_ohm=0.1 * (i + 1))
+                for i, pair in enumerate(pairs)
+                for v, gm in zip(("device", "binj"), pair, strict=True)]
+        lines, _ = sweep.record.ab_table(rows)
+        self.assertEqual(len(lines), 3, lines)
+        return cells(lines[2])[AB_DGM]
+
+    def test_a_finite_pair_beside_a_crossing_mismatch_reports_both(self):
+        self.assertEqual(self.gm_cell((9.0, 12.0), (9.0, math.inf)),
+                         "-3.00 (1 crossing mismatch)")
+
+    def test_the_opposite_ordering_is_the_same_one_mismatch(self):
+        self.assertEqual(self.gm_cell((9.0, 12.0), (math.inf, 9.0)),
+                         "-3.00 (1 crossing mismatch)")
+
+    def test_an_all_mixed_bucket_reports_the_count_and_no_number(self):
+        self.assertEqual(self.gm_cell((9.0, math.inf), (math.inf, 9.0)),
+                         "*2 crossing mismatches*")
+
+    def test_a_lone_mixed_pair_is_identified_as_a_crossing_mismatch(self):
+        self.assertEqual(self.gm_cell((9.0, math.inf)),
+                         "*1 crossing mismatch*")
+        self.assertEqual(self.gm_cell((math.inf, 9.0)),
+                         "*1 crossing mismatch*")
+
+    def test_two_infinite_margins_are_zero_db_and_no_mismatch(self):
+        self.assertEqual(self.gm_cell((9.0, 12.0), (math.inf, math.inf)),
+                         "-3.00")
+        self.assertEqual(self.gm_cell((math.inf, math.inf)), "+0.00")
+
+    def test_two_infinite_margins_take_part_in_the_minimum(self):
+        self.assertEqual(self.gm_cell((12.0, 9.0), (math.inf, math.inf)),
+                         "+0.00")
+
+    def test_a_finite_only_bucket_is_unchanged(self):
+        self.assertEqual(self.gm_cell((9.0, 12.0), (9.0, 10.5)), "-3.00")
+        self.assertEqual(self.gm_cell((12.0, 9.0)), "+3.00")
+
+    def test_the_phase_margin_columns_keep_their_own_pairing_and_point(self):
+        rows = [
+            gm_row(9.0, variant="device", esr_ohm=0.1, phase_at_f0_deg=-114.0),
+            gm_row(12.0, variant="binj", esr_ohm=0.1, phase_at_f0_deg=-115.0),
+            gm_row(9.0, variant="device", esr_ohm=0.5, phase_at_f0_deg=-125.0,
+                   vout_v=0.901),
+            gm_row(math.inf, variant="binj", esr_ohm=0.5,
+                   phase_at_f0_deg=-122.0),
+        ]
+        lines, pairs = sweep.record.ab_table(rows)
+        c = cells(lines[2])
+        self.assertEqual(len(c), 8)
+        self.assertEqual(c[AB_N], "2")
+        self.assertEqual(c[AB_DPM], "**-3.00**")
+        self.assertEqual(c[AB_AT], "`tt_27c_3.30v` / 1uF_500mohm")
+        self.assertEqual(c[AB_DGM], "-3.00 (1 crossing mismatch)")
+        self.assertEqual(c[6], "+0.001")
+        self.assertEqual([p[3] for p in pairs], [-3.0, None])
+
+
+class TestAbGainMarginColumnWithoutAPairedPhaseMargin(unittest.TestCase):
+    """The row layout with no paired 0 dB crossing renders the gain margin.
+
+    Issue #904. At `V(SSR) = 0` the pass device is not conducting, so no
+    point there has a 0 dB crossing and the bucket takes the `*no paired
+    0 dB crossing*` layout. That layout used to exit before rendering the
+    gain-margin cell -- and it is the one bucket of the committed matrix
+    where the crossing mismatches are. The rows below are that bucket's:
+    its two mismatches, at 4.7 uF / 500 mOhm, and its infinite `binj`
+    margins that have no `device` mate.
+    """
+
+    ZERO_V = dict(phase="ramp", ssr_cmd="0", ssr_v=0.0, ceff_f=4.7e-6,
+                  esr_ohm=0.5, phase_at_f0_deg=None, f0_hz=None,
+                  dcgain_db=-150.0)
+
+    def pair_at(self, corner_id: str, device_gm: float,
+                binj_gm: float) -> tuple:
+        """The `device` row and the `binj` row of one pair at `corner_id`."""
+        return (gm_row(device_gm, variant="device", corner_id=corner_id,
+                       **self.ZERO_V),
+                gm_row(binj_gm, variant="binj", corner_id=corner_id,
+                       **self.ZERO_V))
+
+    def row_cells(self, *rows: "sweep.Row") -> list[str]:
+        lines, _ = sweep.record.ab_table(list(rows))
+        self.assertEqual(len(lines), 3, lines)
+        return cells(lines[2])
+
+    def test_the_gain_margin_stands_beside_the_absent_phase_margin(self):
+        c = self.row_cells(
+            *self.pair_at("fs_-40c_3.63v", 270.24, math.inf),
+            *self.pair_at("fs_27c_3.63v", 266.88, math.inf),
+            *self.pair_at("ff_27c_3.30v", 12.34, 15.66),
+        )
+        self.assertEqual(c[AB_N], "3")
+        self.assertEqual(c[AB_DPM], "*no paired 0 dB crossing*")
+        self.assertEqual(c[AB_AT], "-")
+        self.assertEqual(c[AB_DGM], "-3.32 (2 crossing mismatches)")
+
+    def test_a_lone_mixed_pair_without_phase_margin_is_still_identified(self):
+        c = self.row_cells(*self.pair_at("fs_-40c_3.63v", 270.24, math.inf))
+        self.assertEqual(c[AB_N], "1")
+        self.assertEqual(c[AB_DPM], "*no paired 0 dB crossing*")
+        self.assertEqual(c[AB_DGM], "*1 crossing mismatch*")
+
+    def test_an_unmatched_row_cannot_inflate_the_mismatch_count(self):
+        c = self.row_cells(
+            *self.pair_at("fs_-40c_3.63v", 270.24, math.inf),
+            gm_row(math.inf, variant="binj", corner_id="ff_-40c_3.63v",
+                   **{**self.ZERO_V, "ceff_f": 1e-6}),
+            gm_row(math.inf, variant="binj", corner_id="sf_-40c_3.63v",
+                   **self.ZERO_V),
+            gm_row(12.34, variant="device", corner_id="ff_27c_3.30v",
+                   **{**self.ZERO_V, "ceff_f": 1e-6}),
+        )
+        self.assertEqual(c[AB_N], "1")
+        self.assertEqual(c[AB_DPM], "*no paired 0 dB crossing*")
+        self.assertEqual(c[AB_DGM], "*1 crossing mismatch*")
+
+
+class TestCommittedZeroVoltRampBucket(unittest.TestCase):
+    """The A/B table of record `20260910-015601-2387ece`, replayed (#904).
+
+    That matrix has 440 matched device/binj pairs at `V(SSR) = 0` and no
+    paired 0 dB crossing among them, so the committed record prints a dash
+    in the gain-margin cell. Two of the pairs -- `binj` has no -180 deg
+    crossing in band where `device` has one, at `fs_-40c_3.63v` (270.24 dB)
+    and `fs_27c_3.63v` (266.88 dB), 4.7 uF / 500 mOhm -- are the crossing
+    mismatches, and the other 438 pairs have two finite margins. The matrix
+    CSV stores PM and GM to two decimals, so the replayed minimum is the
+    CSV's, not the sweep's unrounded one. `EXPECTED_DGM` is the gain-margin
+    cell of every bucket: the nine finite-only buckets print what they
+    printed before #904 and must keep printing it. No simulator runs;
+    nothing is written under `records/`.
+    """
+
+    RECORD = "20260910-015601-2387ece"
+    KEY_FIELDS = ("variant", "phase", "ssr_cmd", "corner_id", "ceff_uf",
+                  "esr_ohm")
+    EXPECTED_DGM = {
+        ("ramp", "0"): "-148.34 (2 crossing mismatches)",
+        ("ramp", "0.05"): "-4.08",
+        ("ramp", "0.15"): "-1.47",
+        ("ramp", "0.6"): "-0.22",
+        ("ramp", "1.15"): "+0.05",
+        ("ramp", "1.25"): "+0.00",
+        ("sink", "1.15"): "-0.30",
+        ("sink", "1.25"): "-0.30",
+        ("sink", "1.8"): "-0.16",
+        ("anchor", "free"): "-0.05",
+    }
+
+    @classmethod
+    def rows(cls) -> list:
+        """The committed matrix as `Row`s: `csv_row()` read back."""
+        matrix = record_compare.load(cls.RECORD, cls.KEY_FIELDS,
+                                     _TB.parent / "records")
+        return [
+            row_from_csv(d, num=record_compare.parse_num, allow_missing_gm=True)
+            for d in matrix.values()
+        ]
+
+    def table(self) -> list[str]:
+        lines, _ = sweep.record.ab_table(self.rows())
+        return lines
+
+    def test_the_zero_volt_bucket_names_both_mismatches(self):
+        by_bucket = {tuple(cells(l)[:2]): cells(l) for l in self.table()[2:]}
+        zero_v = by_bucket[("`ramp`", "0")]
+        self.assertEqual(zero_v[AB_N], "440")
+        self.assertEqual(zero_v[AB_DPM], "*no paired 0 dB crossing*")
+        self.assertEqual(zero_v[AB_AT], "-")
+        self.assertEqual(zero_v[AB_DGM], "-148.34 (2 crossing mismatches)")
+
+    def test_the_whole_gain_margin_column_of_the_committed_matrix(self):
+        got = {(c[0].strip("`"), c[1]): c[AB_DGM]
+               for c in map(cells, self.table()[2:])}
+        self.assertEqual(got, self.EXPECTED_DGM)
+
+
+class CountingRows(list):
+    """A row list that counts how many times it is walked end to end.
+
+    Every ``for``, comprehension or generator over the list is one full pass
+    over the matrix; ``passes`` is that count, which is what #970 is about.
+    """
+
+    def __init__(self, items=()):
+        super().__init__(items)
+        self.passes = 0
+
+    def __iter__(self):
+        self.passes += 1
+        return super().__iter__()
+
+
+def archived_table(record_id: str, heading: str) -> list[str]:
+    """One table of an archived record, by the heading that introduces it.
+
+    `render_record` indents a table two spaces inside its numbered list, and
+    that indent is the only thing removed here: the lines come back as
+    archived otherwise, so a renderer compared with them is checked on its
+    header and separator as well as on every data row.
+    """
+    path = _TB.parent / "records" / f"{record_id}.md"
+    lines = path.read_text().splitlines()
+    at = [i for i, ln in enumerate(lines) if heading in ln]
+    if len(at) != 1:
+        raise ValueError(f"{heading!r} introduces {len(at)} passages in "
+                         f"record {record_id}, not one")
+    table = []
+    for ln in lines[at[0]:]:
+        if not ln.startswith("  |"):
+            if table:
+                break
+            continue
+        table.append(ln[2:])
+    return table
+
+
+class TestRecordTablesScanTheMatrixOnce(unittest.TestCase):
+    """`state_table` and `handover_table` walk the matrix once each (#970),
+    and render what the archive holds.
+
+    Both renderers build their table from the whole matrix, and both used to
+    rescan it per output row: `state_table` grouped the full list once for
+    the keys and then once more for every key, and `handover_table`
+    re-evaluated the grid's smallest effective capacitance, over the whole
+    input, for every ramp row at the requested corner. Neither value depends
+    on the key or the row it is looked up for, so one grouping and one
+    minimum are enough.
+
+    The pass counts are pinned here, and so is the contract the change had to
+    keep. Its oracle is the archive, which no edit to the renderers or their
+    shared formatting helpers can move: record `20260910-015601-2387ece` was
+    rendered by the pre-#970 code, and every line the renderers produce from
+    that record's replayed matrix -- header, separator, ordering, first row
+    and numbers alike -- is compared with the table archived under its
+    heading. What the committed matrix cannot show is stated directly: the
+    header alone, never an exception, on an empty matrix and at an absent
+    corner; and the hand-over minimum taken over the WHOLE input, so a corner
+    that lacks the grid's smallest capacitance renders no rows even when it
+    has larger ones. The committed matrix exercises both branches of
+    `state_table` -- its first data row is a bucket with no 0 dB crossing,
+    its second a measured one.
+    """
+
+    RECORD = "20260910-015601-2387ece"
+    HANDOVER_CORNER = "tt_27c_3.30v"
+    FIRST_HANDOVER_ROW = "| 0 | `binj` | 0.00018 | 1.20012 | +6.0000 | 0.00000 |"
+
+    @classmethod
+    def setUpClass(cls):
+        matrix = record_compare.load(
+            cls.RECORD, TestCommittedZeroVoltRampBucket.KEY_FIELDS,
+            _TB.parent / "records")
+        cls.matrix = [
+            row_from_csv(d, num=record_compare.parse_num, allow_missing_gm=True)
+            for d in matrix.values()
+        ]
+        cls.archived_state = archived_table(
+            cls.RECORD, "**2. Worst-case margin per ramp state and DUT "
+                        "variant**")
+        cls.archived_handover = archived_table(
+            cls.RECORD, "**1. What the DC hand-over actually does**")
+
+    def test_the_replay_is_the_whole_committed_matrix(self):
+        """The fixture is the record's whole matrix, and the pass counts below
+        are taken over all of it.
+
+        Its 20 state keys are the state table's 20 data rows, and 120 ramp
+        rows stand at the hand-over corner, of which the capacitance and ESR
+        filter keeps the 12 the archived table shows.
+        """
+        self.assertEqual(len(self.matrix), 11450)
+        self.assertEqual(
+            len({(r.variant, r.phase, r.ssr_cmd) for r in self.matrix}), 20)
+        self.assertEqual(
+            sum(r.corner_id == self.HANDOVER_CORNER and r.phase == "ramp"
+                for r in self.matrix), 120)
+
+    def test_state_table_groups_the_matrix_once(self):
+        counted = CountingRows(self.matrix)
+        lines = sweep.record.state_table(counted)
+        self.assertEqual(len(lines) - 2, 20)
+        self.assertEqual(counted.passes, 1)
+
+    def test_handover_table_reads_the_matrix_at_most_twice(self):
+        counted = CountingRows(self.matrix)
+        lines = sweep.record.handover_table(counted, self.HANDOVER_CORNER)
+        self.assertEqual(len(lines) - 2, 12)
+        self.assertLessEqual(counted.passes, 2)
+
+    def test_the_committed_tables_match_the_archived_record(self):
+        """Every line of both tables, headers included, as archived."""
+        self.assertEqual(len(self.archived_state), 22)
+        self.assertEqual(len(self.archived_handover), 14)
+        for label, rendered, archived in (
+            ("state", sweep.record.state_table(self.matrix),
+             self.archived_state),
+            ("hand-over",
+             sweep.record.handover_table(self.matrix, self.HANDOVER_CORNER),
+             self.archived_handover),
+        ):
+            with self.subTest(label):
+                self.assertEqual(rendered, archived)
+
+    def test_the_committed_tables_keep_their_ordering_and_first_row(self):
+        state = sweep.record.state_table(self.matrix)
+        self.assertEqual(
+            state[2],
+            "| `ramp` | 0 | `binj` | *no 0 dB crossing at any of the 630 "
+            "points* | - | - | - | 0.0001902 | +6.000 |")
+        self.assertTrue(state[3].startswith("| `ramp` | 0 | `device` | **"))
+        handover = sweep.record.handover_table(self.matrix,
+                                               self.HANDOVER_CORNER)
+        self.assertEqual(handover[2], self.FIRST_HANDOVER_ROW)
+
+    def test_handover_minimum_is_over_the_whole_input_not_the_corner(self):
+        """The grid's smallest capacitance is at `ff` only.
+
+        So `tt` -- which has ramp rows at two larger ones -- renders no rows
+        at all, and `ff` renders both of its rows, as written out here.
+        """
+        rows = [row(corner_id="tt_27c_3.30v", ssr_cmd=str(v), ssr_v=v,
+                    vout_v=1.5 * v, ceff_f=c)
+                for v in (0.05, 1.15) for c in (1e-6, 4.7e-6)]
+        rows += [row(corner_id="ff_27c_3.30v", ssr_cmd=str(v), ssr_v=v,
+                     vout_v=1.5 * v, ceff_f=0.47e-6)
+                 for v in (0.05, 1.15)]
+        tt = sweep.record.handover_table(rows, "tt_27c_3.30v")
+        self.assertEqual(tt, self.archived_handover[:2])
+        ff = sweep.record.handover_table(rows, "ff_27c_3.30v")
+        self.assertEqual(ff, self.archived_handover[:2] + [
+            "| 0.05 | `device` | 0.07500 | 1.20000 | +5.7500 | 0.07500 |",
+            "| 1.15 | `device` | 1.72500 | 1.20000 | +0.2500 | 1.72500 |",
+        ])
+
+    def test_an_empty_matrix_renders_the_header_alone(self):
+        self.assertEqual(sweep.record.state_table([]),
+                         self.archived_state[:2])
+        self.assertEqual(sweep.record.handover_table([], self.HANDOVER_CORNER),
+                         self.archived_handover[:2])
+
+    def test_an_absent_corner_renders_the_header_alone(self):
+        absent = "no_such_corner_27c_3.30v"
+        self.assertEqual(sweep.record.handover_table(self.matrix, absent),
+                         self.archived_handover[:2])
+
+
 class TestRenderRecordSmoke(unittest.TestCase):
     """`render_record` renders a whole record from fabricated inputs (#658).
 
@@ -1340,14 +2462,11 @@ class TestRenderRecordSmoke(unittest.TestCase):
     expensive possible place to discover that, and invisible to a green
     `unittest` run before it. These smoke tests call it with a four-row
     fabricated device/binj A/B (two ramp states at one corner, one output
-    network cell) and assert on structure only: the `## Environment` block is
-    present with its canonical bullets in order, and the no-klt / klt-local /
-    klt-batch variants all render without raising. Deliberately no golden
+    network cell) and check the reported A/B measurements and environment
+    metadata for no-klt, klt-local and klt-batch runs. Deliberately no golden
     file -- the record prose evolves (the #609 Champion ruling accepted
     exactly such a change), so pinning the full text would only make this
-    test churn on every wording edit. The not-run paths are taken for the
-    optional sections (`curves=[]`, `xcheck={"skipped": True}`) so the
-    fixture stays small; those sections have their own tests above.
+    test churn on every wording edit.
 
     Stubbed, and why: `ngspice_version` shells out to the host's ngspice and
     `ngspice_binary_sha256` hashes that binary. This module's contract is
@@ -1361,7 +2480,8 @@ class TestRenderRecordSmoke(unittest.TestCase):
     COMMAND_BULLET = "- Command: `./sim/soft-start-loop-gain/testbench/run.sh`"
     PDK_BULLET = "- PDK: gf180mcuD @ open_pdks `unittest`"
 
-    def _render(self, klt_info=None) -> str:
+    def _render(self, klt_info=None, *, device_phases=(-120.0, -120.0),
+                curves=(), xcheck=None) -> str:
         # device/binj mates at the same (phase, ramp state, corner, C_eff,
         # ESR), so `ab_table` has pairs to tabulate and `handover_table` has
         # a two-state transfer at the tt corner. VOUT follows the intended
@@ -1370,10 +2490,12 @@ class TestRenderRecordSmoke(unittest.TestCase):
         # error) are computed from -- the values only have to be finite and
         # self-consistent, not measured.
         rows = [
-            row(variant=variant, ssr_cmd=cmd, ssr_v=v, vout_v=1.5 * v,
-                fb_v=1.1975)
-            for variant in ("device", "binj")
-            for cmd, v in (("0.05", 0.05), ("1.15", 1.15))
+            row(variant=variant, ssr_cmd=str(v), ssr_v=v, vout_v=1.5 * v,
+                fb_v=1.1975, phase_at_f0_deg=phase,
+                f0_hz=1e5 if phase is not None else None,
+                dcgain_db=100.0 if phase is not None else -1.0)
+            for variant, phases in (("device", device_phases), ("binj", (-120.0, -120.0)))
+            for v, phase in zip((0.05, 1.15), phases, strict=True)
         ]
         args = SimpleNamespace(ac_dec=int(sweep.AC_DEC), author="unittest",
                                phases=["ramp"], subset_reason="", supersedes=None)
@@ -1399,8 +2521,56 @@ class TestRenderRecordSmoke(unittest.TestCase):
                 ceffs=[1e-6], esrs=[0.1], pdk=pdk,
                 prov={"commit": "abc1234", "short": "abc1234",
                       "branch": "unittest", "dirty": False},
-                args=args, xcheck={"skipped": True}, attribution=[],
-                seeded=(), curves=(), klt_info=klt_info)
+                args=args,
+                xcheck={"skipped": True} if xcheck is None else xcheck,
+                attribution=[], seeded=(), curves=curves, klt_info=klt_info)
+
+    @staticmethod
+    def ab_rows(md: str) -> list[list[str]]:
+        """The data rows of the record's A/B table (section 3), as cells."""
+        after = md.split("worst dPM (deg) | at |", 1)[1]
+        return [cells(l) for l in after.split("\n\n", 1)[0].splitlines()[2:]]
+
+    def test_provenance_and_handover_describe_the_measured_variants(self):
+        md = self._render(curves=[ideal_curve("device", gm=4e-6), ideal_curve()])
+        provenance = md.split("**Netlist provenance**")[1].split("**Corner matrix run**")[0]
+        for blurb in nv.VARIANT_BLURB.values():
+            self.assertIn(blurb, provenance)
+            self.assertEqual(md.count(blurb), 1)
+        self.assertNotRegex(" ".join(md.split()), r"(?:same|identical) `Binj_ss`")
+        self.assertIn("+345.0 mV to +345.0 mV", md)
+
+    def test_paired_phase_margins_on_either_side_of_the_tolerance(self):
+        for phases, span, relation, delta_range, mean, worst_pm in (
+            ((-121.0, -118.0), "2.00", "within", "-1.00 deg to +2.00", "+0.50", "59.00"),
+            ((-126.0, -117.0), "6.00", "above", "-6.00 deg to +3.00", "-1.50", "54.00"),
+        ):
+            with self.subTest(phases=phases):
+                md = self._render(device_phases=phases)
+                headline = md.split("**Result**:")[1].split("**1.")[0]
+                self.assertIn(f"{span} deg", headline)
+                self.assertIn(f"{relation} the {sweep.XCHECK_PM_TOL_DEG:g} deg", headline)
+                self.assertIn("cannot isolate", headline)
+                self.assertIn(f"{delta_range} deg", md)
+                self.assertIn(f"mean {mean} deg", md)
+                self.assertIn(f"{worst_pm} deg with `device`", md)
+                self.assertIn("60.00 deg with `binj`", md)
+
+    def test_no_paired_crossing_has_no_phase_margin_comparison(self):
+        md = self._render(device_phases=(None, None))
+        self.assertIn("no phase-margin comparison", md)
+        self.assertIn("no phase-margin delta is computed", md)
+        self.assertNotIn("no A/B delta is computed", md)
+        self.assertIn("no paired 0 dB crossing", md)
+
+    def test_no_paired_crossing_still_tabulates_the_gain_margin(self):
+        # Neither variant has a -180 deg crossing in band at either state,
+        # which the A/B counts as 0 dB apart over every pair (#904).
+        rows = self.ab_rows(self._render(device_phases=(None, None)))
+        self.assertEqual(len(rows), 2)
+        for c in rows:
+            self.assertEqual(c[AB_DPM], "*no paired 0 dB crossing*")
+            self.assertEqual(c[AB_DGM], "+0.00")
 
     def test_no_klt_renders_the_environment_block_in_order(self):
         md = self._render()
@@ -1441,6 +2611,47 @@ class TestRenderRecordSmoke(unittest.TestCase):
         md = self._render()
         self.assertIn("wnflag=1", md)
         self.assertIn("model binning", md)
+
+    def test_an_empty_join_cross_check_renders_in_the_whole_record(self):
+        anchor = row(phase="anchor", ssr_cmd="free", ceff_f=2.2e-6)
+        reference = {(anchor.corner_id, 1e-6, anchor.esr_ohm):
+                     {"vout_v": 1.8, "f0_hz": 1e5, "pm_deg": 60.0, "gm_db": 10.0}}
+        empty = sweep.compare_anchor([anchor], reference)
+        self.assertEqual(empty, [])
+        verdict = sweep.xcheck_verdict(empty)
+        md = self._render(xcheck={"here": empty, "here_verdict": verdict,
+                                  "committed": empty, "committed_verdict": verdict})
+        self.assertEqual(md.count("0 shared points"), 2)
+        for label in ("Same host, same session, same ngspice binary",
+                      "Against the committed record `20260906-071437-fff0bf0`"):
+            self.assertIn(f"**{label}** -- **0 shared points**", md)
+
+    # Claims that are only true when the committed join has matches, or that
+    # state an outcome of the anchor check rather than its purpose.
+    OVERCLAIMS = ("*does* have shared points", "compared above",
+                  "**measures**\n  that this is so", "cross-checked against")
+
+    def _join_xcheck(self, ceff):
+        anchor = row(phase="anchor", ssr_cmd="free", ceff_f=ceff)
+        reference = {(anchor.corner_id, 1e-6, anchor.esr_ohm):
+                     {"vout_v": 1.8, "f0_hz": 1e5, "pm_deg": 60.0, "gm_db": 10.0}}
+        deltas = sweep.compare_anchor([anchor], reference)
+        verdict = sweep.xcheck_verdict(deltas)
+        return {"here": deltas, "here_verdict": verdict,
+                "committed": deltas, "committed_verdict": verdict}
+
+    def test_an_empty_join_record_makes_no_overlap_or_outcome_claims(self):
+        md = self._render(xcheck=self._join_xcheck(2.2e-6))
+        for claim in self.OVERCLAIMS:
+            with self.subTest(claim=claim):
+                self.assertNotIn(claim, md)
+        self.assertIn("no comparison with it\n  is claimed", md)
+
+    def test_a_matched_join_record_keeps_the_overlap_claim(self):
+        md = self._render(xcheck=self._join_xcheck(1e-6))
+        self.assertNotIn("0 shared points", md)
+        self.assertIn("shares points with", md)
+        self.assertIn("compared above", md)
 
 
 if __name__ == "__main__":

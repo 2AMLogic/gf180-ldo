@@ -14,10 +14,7 @@ never grade as ``ACQUIRED``.
 from __future__ import annotations
 
 import contextlib
-import io
-import json
 import math
-import shutil
 import sys
 import tempfile
 import unittest
@@ -33,8 +30,6 @@ from harness.loader import load_script  # noqa: E402
 
 ba = load_script("ss_bias_acq", DRIVER)
 
-from harness import evidence_store as es  # noqa: E402
-from harness import tb_adapter as ta  # noqa: E402
 import driver_routing as drt  # noqa: E402
 
 CORE = (REPO / "design" / "netlist" / "ldo_core.spice").read_text()
@@ -221,7 +216,7 @@ class TestHarnessHelpers(unittest.TestCase):
             self.assertEqual(kb.klt_cmd(), ["uvx", "--from", "x @ y", "klt"])
 
 
-class Routing(unittest.TestCase):
+class Routing(drt.RoutingContract, unittest.TestCase):
     """DR-0044, issue #647: the driver's ``--dest`` default is the staging
     tree (an explicit ``--dest`` still wins), an unavailable store refuses
     before anything is written, a committed record id is never rewritten, and
@@ -229,12 +224,10 @@ class Routing(unittest.TestCase):
     ``klt-report.json`` envelopes. ``_stage_and_run`` and ``kb.collect`` are
     faked: no PDK, ngspice, klt or fleet."""
 
-    def setUp(self):
-        self.rid = "20261117-zz-bias-routing"
-        self.addCleanup(shutil.rmtree, ta.stage_corner_dir(REPO, "soft-start", self.rid),
-                        ignore_errors=True)
-        self.stdout = io.StringIO()
-        self.stderr = io.StringIO()
+    SLUG = "soft-start"
+    RID = "20261117-zz-bias-routing"
+    STAGE_EXTRA_ARGS = ("--scenario", "op,powerup")
+    ONLY_EXTRA_ARGS = ("--scenario", "op")
 
     def _stage_and_run(self, j, tmp, backend):
         wd = tmp / j.name
@@ -245,6 +238,7 @@ class Routing(unittest.TestCase):
         return req, {"corners": []}
 
     def _collect(self, report, j, dest, tag=""):
+        self.dests.append(Path(dest))
         dest.mkdir(parents=True, exist_ok=True)
         (dest / f"klt-report{tag}.json").write_text('{"corners": []}\n')
         (dest / "tt_27c_3.30v.log").write_text("* log\n")
@@ -257,11 +251,9 @@ class Routing(unittest.TestCase):
                 contextlib.redirect_stderr(self.stderr):
             return ba.main(argv, preflight=preflight)
 
-    def _staged(self) -> Path:
-        return ta.stage_corner_dir(REPO, "soft-start", self.rid)
-
-    def _committed(self) -> Path:
-        return SIM_DIR / "soft-start" / "corners" / self.rid
+    def test_an_only_debug_point_needs_no_store(self):
+        super().test_an_only_debug_point_needs_no_store()
+        self.assertTrue((self._staged() / "op").is_dir())
 
     def test_the_dest_default_is_the_staging_tree(self):
         rc = self._main(["--record-id", self.rid, "--scenario", "op,powerup"],
@@ -299,47 +291,18 @@ class Routing(unittest.TestCase):
         self.assertFalse(fresh.exists(), "the refusal must precede dest.mkdir")
         self.assertFalse(self._staged().exists())
 
-    def test_an_only_debug_point_needs_no_store(self):
-        def explode(repo):
-            raise AssertionError("--only must not probe the store")
-
-        rc = self._main(["--record-id", self.rid, "--scenario", "op",
-                         "--only", "tt,27,3.30"], explode)
-        self.assertEqual(rc, 0)
-        self.assertTrue((self._staged() / "op").is_dir())
-
-    def test_an_unstorable_run_exits_10_before_simulating(self):
-        def refuse(repo):
-            raise es.StoreError("no artifact broker configured ($KLT_ARTIFACT_BROKER is unset)")
-
-        rc = self._main(["--record-id", self.rid], refuse)
-        self.assertEqual(rc, ta.EXIT_NOT_STORED)
-        self.assertFalse(self._staged().exists())
-        self.assertFalse(self._committed().exists())
-        self.assertIn("EVIDENCE STORE UNAVAILABLE", self.stderr.getvalue())
-
-    def test_a_record_id_already_committed_is_refused(self):
-        existing = sorted(p for p in (SIM_DIR / "soft-start" / "corners").iterdir()
-                          if p.is_dir())[0].name
-        with self.assertRaises(SystemExit) as cm:
-            self._main(["--record-id", existing], lambda repo: None)
-        self.assertIn("append-only", str(cm.exception))
-
     def test_a_multi_scenario_run_mints_both_envelopes_and_stores_the_rest(self):
         rc = self._main(["--record-id", self.rid, "--scenario", "op,powerup"],
                         lambda repo: None)
         self.assertEqual(rc, 0)
         staged = self._staged()
-        rc2, root, committed = drt.mint("soft-start", self.rid, staged)
-        self.assertEqual(rc2, 0)
+        committed, m = drt.assert_corners_mint(self, "soft-start", self.rid, staged)
         self.assertEqual(committed, sorted([
             f"manifests/artifacts/soft-start-{self.rid}.manifest.json",
             f"sim/soft-start/corners/{self.rid}.md",
             f"sim/soft-start/corners/{self.rid}/op/klt-report.json",
             f"sim/soft-start/corners/{self.rid}/powerup/klt-report.json",
         ]))
-        m = json.loads((root / "manifests" / "artifacts"
-                        / f"soft-start-{self.rid}.manifest.json").read_text())
         names = sorted(e["name"] for e in m["entries"])
         for stored in (f"sim/soft-start/corners/{self.rid}/op/body.spice",
                        f"sim/soft-start/corners/{self.rid}/op/request.json",
@@ -349,7 +312,6 @@ class Routing(unittest.TestCase):
             self.assertIn(stored, names)
         self.assertNotIn(f"sim/soft-start/corners/{self.rid}/op/klt-report.json", names,
                          "a kept envelope must never also be a manifest entry")
-        self.assertEqual(drt.check_manifests(root), 0)
 
     def test_a_waveform_run_stages_too(self):
         # --waveforms requests large per-corner rawfile extracts; with no

@@ -217,11 +217,10 @@ both) -- **or** whatever file `--rcfile <path>` points at, if given.
 If a machine already has a stale/unrelated `~/.xschem/xschemrc` (e.g. left
 over from a prior, unrelated project), it can silently override
 `XSCHEM_LIBRARY_PATH` and break even the generic `devices/` symbol library.
-This repo does not yet have its own project-local `design/xschemrc` (schematic
-entry lands in #8) -- once it does, always invoke xschem for this repo with
-`--rcfile design/xschemrc` so behavior does not depend on whatever is (or
-isn't) in any given machine's user-level dotfile, mirroring
-`gf180-bandgap`'s `design/xschemrc`.
+This repo has its own project-local `design/xschemrc`, so always invoke xschem
+for this repo with `--rcfile design/xschemrc` so behavior does not depend on
+whatever is (or isn't) in any given machine's user-level dotfile, mirroring
+`gf180-bandgap`'s `design/xschemrc`. `design/netlist.py` passes it for you.
 
 ## 3. Fetch the gf180mcu PDK via ciel
 
@@ -402,19 +401,22 @@ source sim/env.sh                        # same exports, for xschem and ad-hoc n
 bash sim/selftest.sh                     # unit tests + an 81-point PVT smoke run
 ```
 
-Unlike `gf180-bandgap`, this repo does not yet have a standalone
-`sim/smoke_test/` install-only check (that repo's, driven from a bespoke
-`design/smoke_test.sch`, exists mainly to validate the xschem netlisting step
-in isolation) -- schematic entry has not landed here yet (#8). Until it does,
+Unlike `gf180-bandgap`, this repo has no standalone `sim/smoke_test/`
+install-only check (that repo's, driven from a bespoke `design/smoke_test.sch`,
+exists mainly to validate the xschem netlisting step in isolation).
 `sim/smoke-bias/` (via `bash sim/selftest.sh`) is both the install check
 *and* the harness acceptance test: it exercises ngspice + the gf180mcu models
-directly (bypassing xschem netlisting, which nothing in this repo needs yet)
-across the full 81-point PVT grid.
+directly, without xschem netlisting, across the full 81-point PVT grid. The
+netlisting step has its own check, `python3 design/netlist.py --check`
+(section 2).
 
-`design/xschemrc` (once #8 lands schematic entry) must resolve the PDK by
-that same superset of rules, so xschem and the corner runner never disagree
-about which PDK is in use; compare `sim/run_corners.py --print-env` against
-the path xschem reports if you ever suspect they have drifted apart.
+`design/xschemrc` does not repeat those rules: `design/netlist.py` resolves
+the PDK through `sim/harness/pdk.py` and exports `GF180_PDK_PATH`,
+`PDK_ROOT` and `PDK` in the environment xschem runs with, so xschem and the
+corner runner never disagree about which PDK is in use. For an interactive
+session, `source sim/env.sh` then `xschem --rcfile design/xschemrc`; to check
+by hand, compare `sim/run_corners.py --print-env` against the path xschem
+reports.
 
 The full harness reference -- PDK resolution, corner definitions, how to
 write a testbench manifest, and the `sim/smoke-bias/` acceptance test -- is

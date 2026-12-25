@@ -4,10 +4,10 @@
     python3 sim/enable-shutdown/testbench/klt_run.py --record-id <id> \\
         [--dut design/netlist/ldo_core.spice] [--baseline-ref origin/main] [--only tt,27,3.30]
 
-The same 63-point grid run.sh sweeps (7 process x -40/27/125 C x 2.97/3.30/3.63 V).
-tb_enable_shutdown.spice.in chains four analyses in one ``.control`` block;
-``klt sim`` runs one analysis per corner, so each analysis state is its own
-request over the same grid (klt_body.spice.in is the shared circuit):
+The 63-point PVT grid (7 process x -40/27/125 C x 2.97/3.30/3.63 V).
+``klt sim`` runs one analysis per corner and the bench needs four analysis
+states of one circuit, so each analysis state is its own request over the
+same grid (klt_body.spice.in is the shared circuit):
 
 * ``enabled``  -- op, full rated load;
 * ``disabled`` -- op, output free;
@@ -15,13 +15,15 @@ request over the same grid (klt_body.spice.in is the shared circuit):
 * ``tran``     -- 1 us .. 9 ms enable/disable transitions at the rated load.
 
 The returned values are merged per corner into ``<corner-id>.log`` files of
-``m_<name> = <value>`` lines -- the names run.sh's ngspice logs carry -- so
-summarize.py rolls them up unchanged into ``summary.csv`` and its report.
-The deck's ``let`` / ``meas`` lines are expressed as ``klt`` ``expr`` /
-top-level ``.meas`` measurements of the same definitions. Nothing is dropped
-or approximated; the one structural difference is that EN is a behavioural
-source (``v(vin) * v(enctl)``) instead of a source set to the supply value,
-which is the same voltage. With ``--baseline-ref`` both DUTs run on the same
+``m_<name> = <value>`` lines -- the log-name convention summarize.py's
+rollup (and the committed bash-era logs it still re-rolls) is built on --
+so summarize.py rolls them up unchanged into ``summary.csv`` and its report.
+Each measurement is expressed as a ``klt`` ``expr`` or a top-level
+``.meas`` of the same definition the bench has always taken; nothing is
+dropped or approximated. The one structural difference from the retired
+bash deck is that EN is a behavioural source (``v(vin) * v(enctl)``)
+instead of a source set to the supply value, which is the same voltage.
+With ``--baseline-ref`` both DUTs run on the same
 backend (baseline logs go to ``baseline/``). Raw per-state reports and logs:
 ``klt-<state>/<new|baseline>/``. Those bytes land in the git-ignored staging
 tree ``sim/.work/.stage/enable-shutdown/`` (DR-0044, issue #646), never under
@@ -44,7 +46,6 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO / "sim"))
 from harness import deck  # noqa: E402
-from harness import evidence_store as store  # noqa: E402
 from harness import klt_batch as kb  # noqa: E402
 from harness import pdk  # noqa: E402
 from harness import tb_adapter  # noqa: E402
@@ -118,7 +119,7 @@ def job(state: str, tag: str, dut: Path, axes: dict) -> kb.Job:
 
 
 def write_logs(per_state: dict, dest: Path) -> list[str]:
-    """Merge the states' values per corner into run.sh-style ``m_<name> = <value>`` logs.
+    """Merge the states' values per corner into ``m_<name> = <value>`` logs.
 
     Returns problems (non-ok corner, missing measurement) for the caller to print;
     a measurement with no value is omitted so summarize.py fails loud on it.
@@ -149,23 +150,9 @@ def main(argv=None, *, preflight=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_ab_args(ap, REPO)
     args = ap.parse_args(argv)
-    dest = tb_adapter.stage_corner_dir(REPO, "enable-shutdown", args.record_id)
-    if (HERE.parent / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/enable-shutdown/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    # An evidence run must be storable before any fleet time is spent (DR-0044):
-    # no broker, no `klt artifact` verb, or an unreachable broker refuses now.
-    # There is no commit-the-bytes fallback. An `--only` debug point is not
-    # evidence and needs no store.
-    if args.only is None:
-        try:
-            (preflight or store.preflight)(REPO)
-        except store.StoreError as exc:
-            print(f"EVIDENCE STORE UNAVAILABLE -- refusing to simulate: {exc}. "
-                  "Evidence bytes go to the artifact store only (sim/README.md, "
-                  '"Stored evidence"); an --only debug point needs no store.',
-                  file=sys.stderr)
-            return tb_adapter.EXIT_NOT_STORED
+    dest, refused = tb_adapter.begin_run(REPO, "enable-shutdown", args.record_id, args.only, preflight)
+    if refused is not None:
+        return refused
     axes = kb.only_axes(args.only)
     # stage_model_inputs=True below stages model files: point klt's own PDK
     # search at the pin-checked tree before the first submit (issue #639).
@@ -194,11 +181,7 @@ def main(argv=None, *, preflight=None) -> int:
         rc = subprocess.run([sys.executable, str(HERE / "summarize.py"), str(out), str(out / "summary.csv"),
                              proc, temps, supplies]).returncode
         status = status or rc
-    print(f"staged  : {dest} (not evidence yet)")
-    print(f"mint it : python3 sim/run_store_evidence.py enable-shutdown {args.record_id} "
-          f"{dest} --summary <summary.md> --kind corners")
-    print("         (<summary.md> is the run's hand-written Markdown record, not summary.csv; "
-          f"the store commits it as sim/enable-shutdown/corners/{args.record_id}.md)")
+    tb_adapter.print_staged(dest, "enable-shutdown", args.record_id)
     return status
 
 

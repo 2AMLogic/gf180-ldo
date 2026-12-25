@@ -108,6 +108,7 @@ import re
 __all__ = [
     "LvsFormError",
     "MIMCAP_CLASS",
+    "MIMCAP_CURATED_OPTION",
     "MIMCAP_SWITCH",
     "rewrite_passives",
     "unrendered_device_lines",
@@ -153,6 +154,16 @@ _FAMILIES = (
 MIMCAP_SWITCH = "2"
 MIMCAP_FLAVOUR = "2f0"
 MIMCAP_CLASS = f"cap_mim_{MIMCAP_FLAVOUR}fF"
+# The same flavour as a *curated klt deck option* value. ``klt extract`` /
+# ``klt lvs`` name the gf180mcu MIM classes ``cap_mim_<n>f<m>_m4m5_noshield``
+# -- the previous PDK revision's LVS class names, kept by klt for netlist
+# stability -- while this repo's netlists (and the installed PDK's own LVS
+# deck) spell the class ``cap_mim_<n>f<m>fF`` (MIMCAP_CLASS above). The two
+# spellings denote the same drawn device at the same density; transcribing
+# the curated value here keeps the third spelling of the same pairing in the
+# one place the other two already live. The divergence itself is
+# 2AMLogic/klayout-tools#7031.
+MIMCAP_CURATED_OPTION = f"cap_mim_{MIMCAP_FLAVOUR}_m4m5_noshield"
 _MIMCAP_CLASS_RE = re.compile(r"^cap_mim_(\d+f\d+)fF$")
 _MIMCAP_SYMBOL_RE = re.compile(r"^cap_mim_(\d+f\d+)(?:_.+)?$")
 
@@ -211,8 +222,14 @@ def _split_params(tokens: list[str]) -> tuple[list[str], list[str]]:
     return tokens, []
 
 
-def _rewrite_line(line: str) -> str | None:
-    """Return the LVS-form rendering of ``line``, or None to leave it alone."""
+def _rewrite_line(line: str, cap_pdk_params: bool = False) -> str | None:
+    """Return the LVS-form rendering of ``line``, or None to leave it alone.
+
+    ``cap_pdk_params`` renders a capacitor's geometry as the PDK's own
+    ``c_length=``/``c_width=`` instead of ``l=``/``w=``: klt's subckt-call
+    reference conversion only derives a MIM capacitor's A/P from the former
+    (the latter converts with the geometry dropped).
+    """
     tokens = line.split()
     if not tokens or tokens[0][:1] not in ("X", "x"):
         return None
@@ -267,12 +284,20 @@ def _rewrite_line(line: str) -> str | None:
         for key in order
         if key not in (width_key, length_key)
     ]
+    length_name, width_name = ("l", "w")
+    if cap_pdk_params and letter == "C":
+        length_name, width_name = ("c_length", "c_width")
     return " ".join(
-        [name, *nets, model, f"l={values[length_key]}", f"w={values[width_key]}", *rest]
+        [
+            name, *nets, model,
+            f"{length_name}={values[length_key]}",
+            f"{width_name}={values[width_key]}",
+            *rest,
+        ]
     )
 
 
-def rewrite_passives(text: str) -> tuple[str, int]:
+def rewrite_passives(text: str, cap_pdk_params: bool = False) -> tuple[str, int]:
     """Rewrite every simulation-form passive line in ``text``.
 
     Returns ``(text, count)`` where ``count`` is how many lines were
@@ -282,7 +307,7 @@ def rewrite_passives(text: str) -> tuple[str, int]:
     out: list[str] = []
     count = 0
     for line in text.splitlines():
-        rewritten = _rewrite_line(line)
+        rewritten = _rewrite_line(line, cap_pdk_params)
         if rewritten is None:
             out.append(line)
         else:

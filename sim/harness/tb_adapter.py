@@ -10,8 +10,9 @@ in the request's own vocabulary. This module does that once, so a per-bench
 ``klt_run.py`` is a few lines and the measurements and bounds stay in
 ``tb.json``:
 
-* the first analysis line becomes ``request.analysis`` (``dc Vsup 2.2 1.75
-  -0.005`` -> ``{"kind": "dc", "args": "Vsup 2.2 1.75 -0.005"}``);
+* each analysis line becomes the ``request.analysis`` of one request
+  (``dc Vsup 2.2 1.75 -0.005`` -> ``{"kind": "dc", "args": "Vsup 2.2 1.75
+  -0.005"}``);
 * ``meas <type> <name> ...`` lines become ``measurements[].spice`` ``.meas``
   cards;
 * every ``measure`` entry becomes a ``measurements[].expr``, with the local
@@ -32,13 +33,24 @@ splits it into one request per analysis (and supply point) -- ``op1``, ``ac1``, 
 order the deck runs them -- and assigns each ``measure`` entry to the state
 whose plot it reads (``ac1.x`` and ``meas ac`` card results to ``ac1``; a vector
 read with no qualifier to the LAST analysis, which is the plot ngspice leaves
-current); :func:`jobs` is the multi-state counterpart of :func:`job`. The
-single-analysis path (:func:`job`) is unchanged.
+current); :func:`jobs` is the multi-state counterpart of :func:`job`. Both
+paths read ``tb.analyses`` with one parser, :func:`_split_states`:
+:func:`measurements` -- behind :func:`job` and :func:`supply_jobs` -- requires
+its raw output to be exactly one analysis and no ``set`` line, and
+:func:`states` keeps every analysis.
 
 What it deliberately does not do: a ``measure`` entry that reads two different
 plots, or qualifies a vector by a plot its state does not produce, raises
 :class:`UnsupportedTb` naming the entry, rather than running something
 different from the local deck.
+
+Issue #975 split the bench-agnostic record staging, append-only output guard
+and fail-closed driver preamble (``stage_corner_dir``, ``begin_run``,
+``refuse_protected_out``, ``print_staged``, ``EXIT_NOT_STORED`` and the rest)
+out into the leaf sibling ``record_staging.py`` and re-exports them here by
+identity, so every ``tb_adapter.<name>`` caller -- the item-9 attested
+``klt_run.py`` drivers among them -- keeps working unmodified. Defined below
+is only the ``tb.json`` -> request translation, :func:`main` and :func:`grade`.
 
 Nothing here decides pass/fail beyond :func:`grade`, which applies the
 manifest's own ``checks`` bounds.
@@ -46,14 +58,25 @@ manifest's own ``checks`` bounds.
 
 from __future__ import annotations
 
-import fnmatch
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-import check_append_only
 from . import klt_batch as kb
+from . import report
 from . import testbench as tbmod
+from .record_staging import (
+    EXIT_NOT_STORED as EXIT_NOT_STORED,
+    stage_experiment_dir as stage_experiment_dir,
+    stage_corner_dir as stage_corner_dir,
+    consume_staged_record as consume_staged_record,
+    PROTECTED_OUT as PROTECTED_OUT,
+    refuse_protected_out as refuse_protected_out,
+    refuse_unstorable_run as refuse_unstorable_run,
+    refuse_committed_record as refuse_committed_record,
+    begin_run as begin_run,
+    print_staged as print_staged,
+)
 
 #: The nine-process axis the standalone PVT benches record over (the seven
 #: LDO processes plus the two bipolar corners, which are no-ops for a design
@@ -68,67 +91,6 @@ DIGITS = 10
 #: Requests a multi-state bench keeps in flight on the fleet at once.
 MAX_IN_FLIGHT = 6
 
-#: ``main`` could not store this run's evidence; nothing was committed. Same
-#: code ``sim/run_corners.py`` exits with (``cli.EXIT_NOT_STORED``).
-EXIT_NOT_STORED = 10
-
-
-def stage_experiment_dir(repo: Path, slug: str) -> Path:
-    """The git-ignored staging tree a batch run writes into (DR-0044, #594).
-
-    ``sim/.work/.stage/<slug>/sim/<slug>/`` -- the same layout
-    ``sim/harness/cli.py`` stages into, repeating the repo-relative path under
-    the stage root so a staged file's path below it *is* its manifest ``name``.
-    A run under ``sim/.work/`` is ignored by git, so an unminted run leaves
-    nothing in the tree: it becomes evidence only when ``harness.klt_record``
-    stores it.
-    """
-    return repo / "sim" / ".work" / ".stage" / slug / "sim" / slug
-
-
-def stage_corner_dir(repo: Path, slug: str, record_id: str) -> Path:
-    """Where one staged run's raw bytes land, before they are stored."""
-    return stage_experiment_dir(repo, slug) / "corners" / record_id
-
-
-#: Directory prefixes whose contents are append-only evidence (DR-0041),
-#: derived from :mod:`check_append_only`'s ``PROTECTED`` -- its ``/*``
-#: directory globs with the suffix stripped -- so this refusal cannot drift
-#: from what the PR-level guard protects. (``manifests/artifacts/*.manifest.json``
-#: is a file glob, not a directory, and is skipped.)
-PROTECTED_OUT = tuple(p[:-2] for p in check_append_only.PROTECTED if p.endswith("/*"))
-
-
-def refuse_protected_out(repo: Path, out: Path, flag: str = "--out", slug: str | None = None) -> None:
-    """Raise :class:`SystemExit` when ``out`` resolves inside an append-only tree.
-
-    Raw run bytes (per-corner logs, ``klt-report.json`` envelopes) are
-    store-bound (DR-0041, DR-0044): evidence records are minted, never written
-    in place -- the committed ``20261021-fb-injection-probe`` record is the
-    hole this closes. A path outside ``repo`` is caller-chosen scratch and is
-    honoured, and so is anything under the git-ignored ``sim/.work/`` staging
-    tree (fnmatch's ``*`` crosses ``/``, so the staged ``.../sim/<slug>/corners``
-    layout would otherwise look protected). ``flag`` and ``slug`` shape only
-    the refusal message -- the stage dir and ``run_store_evidence.py`` mint it
-    points at.
-    """
-    try:
-        rel = out.resolve().relative_to(repo.resolve())
-    except ValueError:
-        return  # outside the repo: caller-chosen scratch is fine
-    for anc in (rel, *rel.parents):
-        if anc.parts[:2] == ("sim", ".work"):
-            continue  # the staging tree is scratch by design (DR-0044)
-        if any(fnmatch.fnmatchcase(anc.as_posix(), pat) for pat in PROTECTED_OUT):
-            hint = (f"tb_adapter.stage_corner_dir(REPO, {slug!r}, <record-id>)" if slug
-                    else "tb_adapter.stage_corner_dir(REPO, '<bench-slug>', <record-id>)")
-            raise SystemExit(
-                f"{flag} {out} resolves inside the append-only tree {anc.as_posix()}/; "
-                "raw run bytes (per-corner logs, klt-report.json envelopes) are "
-                f"store-bound, not evidence. Point {flag} at scratch -- e.g. {hint} "
-                "under sim/.work/.stage/ -- and mint a record worth keeping with "
-                f"`python3 sim/run_store_evidence.py {slug or '<bench-slug>'} <record-id> "
-                '<out> --summary <notes.md> --kind corners`')
 
 _ANALYSIS_KINDS = ("op", "dc", "ac", "tran", "noise", "tf", "sens", "pz", "disto")
 _M_REF = re.compile(r"\bm_([A-Za-z0-9_]+)")
@@ -143,35 +105,6 @@ _QUALIFIED = re.compile(r"\b(?:op|dc|ac|tran|noise|tf|sens|pz|disto)\d+\.\w+(?:\
 
 class UnsupportedTb(ValueError):
     """The manifest asks for something the single-analysis request cannot say."""
-
-
-def split_analyses(analyses) -> tuple[dict, list[dict]]:
-    """``tb.analyses`` -> (``request.analysis``, [``.meas`` measurement specs])."""
-    analysis: dict | None = None
-    cards: list[dict] = []
-    for line in (a.strip() for a in analyses):
-        if not line:
-            continue
-        head, _, rest = line.partition(" ")
-        word = head.lower()
-        if word in ("meas", "measure"):
-            fields = rest.split()
-            if len(fields) < 2:
-                raise UnsupportedTb(f"malformed meas line: {line!r}")
-            cards.append({"name": fields[1], "spice": f".meas {rest.strip()}"})
-        elif word in _ANALYSIS_KINDS:
-            if analysis is not None:
-                raise UnsupportedTb(
-                    f"second analysis line {line!r} after {analysis['kind']!r}: this adapter "
-                    "maps a bench with ONE analysis; a chained op/ac bench needs "
-                    "request.analysis_steps"
-                )
-            analysis = {"kind": word, "args": rest.strip()}
-        else:
-            raise UnsupportedTb(f"unsupported analysis line {line!r}")
-    if analysis is None:
-        raise UnsupportedTb("no analysis line in 'analyses'")
-    return analysis, cards
 
 
 def map_expr(expr: str, kind: str, measure_names, n: int = 1) -> str:
@@ -215,21 +148,29 @@ def param_expr(expr: str) -> str:
     return expr
 
 
-def measurements(tb: tbmod.Testbench) -> tuple[dict, list[dict]]:
-    """(``request.analysis``, ``request.measurements``) for ``tb``.
+def measurement_specs(tb: tbmod.Testbench, cards: list[dict], names, kind: str, n: int = 1) -> list[dict]:
+    """``cards`` followed by the ``measure`` entries ``names``, in order, as
+    ``request.measurements`` specs.
 
     A ``meas`` card's result is a scalar ngspice prints, not a vector a later
     ``let`` can read, so a ``measure`` entry built from card results (``(vin_knee_v
     - 1.764)*1e3``) is emitted as a ``.meas <kind> <name> param='<expr>'`` card,
     which does see them. An entry that mixes card results with vector reads
-    (``v(...)``/``i(...)``) has no single-request spelling and is refused.
+    (``v(...)``/``i(...)``) has no single-request spelling and is refused, and so
+    is an entry that reuses the name of one of ``cards`` for anything but that
+    card itself (``a0_db: ac1.a0_db`` is the card, emitted once).
     """
-    analysis, cards = split_analyses(tb.analyses)
-    kind = analysis["kind"]
-    specs = list(cards)
     scalars = {c["name"] for c in cards}
-    for name, expr in tb.measure.items():
-        mapped = map_expr(expr, kind, tb.measure)
+    specs = list(cards)
+    for name in names:
+        expr = tb.measure[name]
+        mapped = map_expr(expr, kind, tb.measure, n)
+        if name in scalars:
+            # map_expr checked the plot. Only that qualifier can precede a card alias.
+            plot = _PLOT_REF.match(expr)
+            if expr == name or (plot and expr[plot.end():] == name):
+                continue
+            raise UnsupportedTb(f"measure {name!r} reuses the name of a .meas card in {kind}{n}")
         if scalars & set(_IDENT.findall(mapped)):
             if _VECTOR_READ.search(mapped):
                 raise UnsupportedTb(
@@ -239,7 +180,31 @@ def measurements(tb: tbmod.Testbench) -> tuple[dict, list[dict]]:
             scalars.add(name)
         else:
             specs.append({"name": name, "expr": mapped})
-    return analysis, with_spec_rows(tb, specs)
+    return specs
+
+
+def measurements(tb: tbmod.Testbench) -> tuple[dict, list[dict]]:
+    """(``request.analysis``, ``request.measurements``) for ``tb``: the bench's
+    one analysis, its ``meas`` cards and ``measure`` entries emitted by
+    :func:`measurement_specs` (the rules :func:`states` applies to each of a
+    chained bench's states), with ``limits`` / ``spec_row`` declared on the
+    bench's spec rows (:func:`with_spec_rows`).
+
+    ``tb.analyses`` goes through the same :func:`_split_states` parser
+    :func:`states` uses, and the ONE-analysis rule is applied to its raw
+    output: a second analysis is refused even when only one of the two has an
+    assigned measurement, and so is any ``set`` line.
+    """
+    sts, init = _split_states(tb.analyses)
+    if len(sts) != 1:
+        raise UnsupportedTb(
+            f"{tb.name}: {len(sts)} analysis lines: this adapter maps a bench with ONE analysis "
+            "onto one request; a chained bench goes through jobs()"
+        )
+    if init:
+        raise UnsupportedTb(f"{tb.name}: set line {init[0]!r}: a single-analysis request would silently drop it")
+    (state,) = sts
+    return state.analysis, with_spec_rows(tb, measurement_specs(tb, state.cards, list(tb.measure), state.kind))
 
 
 def with_spec_rows(tb: tbmod.Testbench, specs: list[dict]) -> list[dict]:
@@ -346,24 +311,7 @@ def states(tb: tbmod.Testbench) -> tuple[list[State], list[str]]:
     for name in tb.measure:
         resolve(name).names.append(name)
     for s in sts:
-        kind = s.kind
-        scalars = {c["name"] for c in s.cards}
-        s.specs = list(s.cards)
-        for name in s.names:
-            mapped = map_expr(tb.measure[name], kind, tb.measure, s.n)
-            if mapped == name and name in scalars:
-                continue                      # `a0_db: ac1.a0_db`: the card already is the measurement
-            if name in scalars:
-                raise UnsupportedTb(f"measure {name!r} reuses the name of a .meas card in {s.name}")
-            if scalars & set(_IDENT.findall(mapped)):
-                if _VECTOR_READ.search(mapped):
-                    raise UnsupportedTb(
-                        f"measure {name!r} = {tb.measure[name]!r} mixes .meas results with vector reads"
-                    )
-                s.specs.append({"name": name, "spice": f".meas {kind} {name} param='{param_expr(mapped)}'"})
-                scalars.add(name)
-            else:
-                s.specs.append({"name": name, "expr": mapped})
+        s.specs = measurement_specs(tb, s.cards, s.names, s.kind, s.n)
     return [s for s in sts if s.names], init
 
 
@@ -382,7 +330,7 @@ def body(tb: tbmod.Testbench, vdd: float | None = None) -> str:
     lines += [f".options {o}" for o in tb.options]
     if tb.nodeset:
         lines.append(".nodeset " + " ".join(f"v({n})={v}" for n, v in tb.nodeset.items()))
-    lines += ['.include "dut.spice"', "", tb.netlist.read_text()]
+    lines += ['.include "dut.spice"', "", tb.fragment_text()]
     return "\n".join(lines)
 
 
@@ -418,7 +366,7 @@ _SUPPLY_WAVEFORM = re.compile(r"\b(?:pwl|pulse)\s*\([^)]*\{\s*vdd_val", re.IGNOR
 
 
 def supply_in_waveform(tb: tbmod.Testbench) -> bool:
-    return bool(_SUPPLY_WAVEFORM.search(tb.netlist.read_text()))
+    return bool(_SUPPLY_WAVEFORM.search(tb.fragment_text()))
 
 
 def supply_jobs(tb: tbmod.Testbench, tag: str, dut: Path, only: str | None = None,
@@ -470,12 +418,15 @@ def jobs(tb: tbmod.Testbench, tag: str, dut: Path,
 
 
 def grade(tb: tbmod.Testbench, values: dict) -> bool:
-    """Every ``checks`` bound holds; a missing value fails."""
-    for key, lim in tb.checks.items():
-        x = values.get(key)
-        if x is None or ("max" in lim and x > lim["max"]) or ("min" in lim and x < lim["min"]):
-            return False
-    return True
+    """Every ``checks`` bound holds; a missing value fails.
+
+    The scalar rule itself is the record evaluator's
+    :func:`harness.report.scalar_bound_failure` (issue #798): a value a minted
+    record would reject -- NaN, an infinity, an out-of-bound number, or a
+    missing key -- never passes the staged summary's pass column either.
+    """
+    return all(report.scalar_bound_failure(values.get(key), lim) is None
+               for key, lim in tb.checks.items())
 
 
 def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None = None,
@@ -490,7 +441,8 @@ def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None 
 
     Fail closed: unless this is an ``--only`` debug point, the evidence store
     is probed before any fleet time is spent, and an unstorable run exits
-    :data:`EXIT_NOT_STORED` having written nothing.
+    :data:`EXIT_NOT_STORED` having written nothing
+    (:func:`refuse_unstorable_run`).
 
     ``body_override`` / ``extra_measurements`` are :func:`job`'s; only a
     single-analysis bench with a swept supply supports them.
@@ -499,9 +451,7 @@ def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None 
     by the tests.
     """
     import argparse
-    import sys
 
-    from . import evidence_store as store
     from . import pdk
     from .klt_ab import add_ab_args, parse_params, run_ab, write_summary_csv
 
@@ -525,23 +475,9 @@ def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None 
     if unknown:
         raise SystemExit(f"--param {', '.join(unknown)}: not in {tb.name}'s tb.json params {sorted(tb.params)}")
     tb = replace(tb, params={**tb.params, **overrides})
-    dest = stage_corner_dir(repo, tb.experiment, args.record_id)
-    if (tb.experiment_dir / "corners" / args.record_id).exists():
-        raise SystemExit(f"sim/{tb.experiment}/corners/{args.record_id}/ already exists; "
-                         "append-only evidence is never rewritten -- choose another --record-id")
-    # Issue #511 / DR-0044: an evidence run must be storable before any fleet
-    # time is spent. No broker, no `klt artifact` verb, or a broker that is
-    # unreachable or refuses: refuse now. There is no commit-the-bytes
-    # fallback. An `--only` debug point is not evidence and needs no store.
-    if args.only is None:
-        try:
-            (preflight or store.preflight)(repo)
-        except store.StoreError as exc:
-            print(f"EVIDENCE STORE UNAVAILABLE -- refusing to simulate: {exc}. "
-                  "Evidence bytes go to the artifact store only (sim/README.md, "
-                  '"Stored evidence"); an --only debug point needs no store.',
-                  file=sys.stderr)
-            return EXIT_NOT_STORED
+    dest, refused = begin_run(repo, tb.experiment, args.record_id, args.only, preflight)
+    if refused is not None:
+        return refused
     hooks = {"body_override": body_override, "extra_measurements": extra_measurements}
     if (body_override is not None or extra_measurements) and (chained or supply_in_waveform(tb)):
         raise UnsupportedTb(f"{tb.name}: body_override/extra_measurements need a single-analysis bench with a swept supply")
