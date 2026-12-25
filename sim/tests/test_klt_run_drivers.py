@@ -18,6 +18,8 @@ import csv
 import io
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -207,6 +209,103 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
         main_job = dict(seen)["main"]
         self.assertEqual(main_job.measurements, self.mod.measurements(1),
                          "main's request is unchanged: the same 1-instance measurement set")
+
+    def test_wait_for_capacity_reaches_every_request(self):
+        # Issue #783: the fleet refused the extra pair's launches for hours.
+        # The wait is klt's own batch.capacity_wait_s, raised per invocation
+        # through --wait-for-capacity, and lands on every request alike.
+        seen = []
+
+        def _record(job_factory, dut, baseline_ref, dest, repo, **kw):
+            seen.append((Path(dest).name, job_factory("new", Path(dut)).request()["batch"]))
+            Path(dest).mkdir(parents=True, exist_ok=True)
+            return {"new": {"tt_27c_3.30v": {"m_x": 1.0, "_status": "pass", "_diagnostics": ""}}}
+
+        self._run_ab = _record
+        rc = self._main(["--record-id", self.rid, "--part", "extra", "--wait-for-capacity", "5400"],
+                        lambda repo: None)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen, [(f"extra-c{k}", {"capacity_wait_s": 5400}) for k in range(1, 6)])
+        seen.clear()
+        rc = self._main(["--record-id", self.rid, "--part", "main"], lambda repo: None)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen, [("main", {"capacity_wait_s": self.mod.kb.DEFAULT_CAPACITY_WAIT_S})],
+                         "the default is the dispatch-host rule's wait")
+
+    def _peak_in_flight(self, argv):
+        """Run ``argv`` with ``run_ab`` faked to report how many calls overlapped."""
+        lock, active, peak = threading.Lock(), [0], [0]
+
+        def _record(job_factory, dut, baseline_ref, dest, repo, **kw):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.05)
+            with lock:
+                active[0] -= 1
+            Path(dest).mkdir(parents=True, exist_ok=True)
+            return {"new": {"tt_27c_3.30v": {"m_x": 1.0, "_status": "pass", "_diagnostics": ""}}}
+
+        self._run_ab = _record
+        rc = self._main(["--record-id", self.rid, "--part", "extra", *argv], lambda repo: None)
+        self.assertEqual(rc, 0)
+        return peak[0]
+
+    def test_on_the_batch_backend_every_request_is_in_flight_at_once(self):
+        # Each of the five extra requests then draws on its own capacity wait
+        # from the start of the invocation (issue #783), instead of the
+        # fifth waiting only once the first four have launched and finished:
+        # a request only returns once all five have been called.
+        gate = threading.Barrier(5, timeout=60)
+
+        def _record(job_factory, dut, baseline_ref, dest, repo, **kw):
+            gate.wait()
+            Path(dest).mkdir(parents=True, exist_ok=True)
+            return {"new": {"tt_27c_3.30v": {"m_x": 1.0, "_status": "pass", "_diagnostics": ""}}}
+
+        self._run_ab = _record
+        rc = self._main(["--record-id", self.rid, "--part", "extra", "--backend", "batch"], lambda repo: None)
+        self.assertEqual(rc, 0)
+
+    def test_anywhere_else_the_requests_go_one_at_a_time(self):
+        # Never a local fan-out: klt's own backend choice and --backend local
+        # stay sequential.
+        self.assertEqual(self._peak_in_flight([]), 1)
+        self.assertEqual(self._peak_in_flight(["--backend", "local"]), 1)
+        self.assertEqual(self._peak_in_flight(["--backend", "batch", "--only", "tt,27,3.30"]), 1)
+
+    def _refusing(self, failing: str):
+        """``run_ab`` faked to fail the ``failing`` request with a capacity refusal."""
+        seen = []
+
+        def _record(job_factory, dut, baseline_ref, dest, repo, **kw):
+            seen.append(Path(dest).name)
+            if Path(dest).name == failing:
+                raise self.mod.kb.KltError(f"klt sim failed for {dest}: batch_no_capacity")
+            Path(dest).mkdir(parents=True, exist_ok=True)
+            return {"new": {"tt_27c_3.30v": {"m_x": 1.0, "_status": "pass", "_diagnostics": ""}}}
+
+        self._run_ab = _record
+        return seen
+
+    def test_in_flight_together_a_refused_request_keeps_what_the_others_collected(self):
+        # The driver still fails, but after staging the solved requests' rows,
+        # so a partly launched run leaves a summary a resumable re-run merges
+        # into (issue #783: four attempts lost every collected member this way).
+        seen = self._refusing("extra-c3")
+        with self.assertRaises(self.mod.kb.KltError):
+            self._main(["--record-id", self.rid, "--part", "extra", "--backend", "batch"], lambda repo: None)
+        self.assertEqual(len(seen), 5, "every request was submitted")
+        _, rows = self._summary_rows("summary.csv")
+        self.assertEqual([r["cout"] for r in rows], ["0.33u", "0.33u", "4.7u", "1u"],
+                         "extra-c3's configuration is the row that is missing")
+
+    def test_one_at_a_time_a_refused_request_stops_the_run_with_nothing_staged(self):
+        seen = self._refusing("extra-c1")
+        with self.assertRaises(self.mod.kb.KltError):
+            self._main(["--record-id", self.rid, "--part", "extra"], lambda repo: None)
+        self.assertEqual(seen, ["extra-c1"], "the first refusal ends the invocation")
+        self.assertFalse((self._staged() / "summary.csv").exists())
 
     def test_split_part_shards_at_one_process_accumulate_into_summary_tt(self):
         # Both parts at a fixed --process resolve to one summary-<process>.csv;

@@ -2,7 +2,8 @@
 """Soft-start transient matrix through ``klt sim`` (issue #320).
 
     python3 sim/soft-start/testbench/klt_run.py --record-id <id> \\
-        [--dut design/netlist/ldo_core.spice] [--baseline-ref origin/main] [--only tt,27,3.30]
+        [--dut design/netlist/ldo_core.spice] [--baseline-ref origin/main] [--only tt,27,3.30] \\
+        [--wait-for-capacity SECONDS]
 
 Requests per DUT, covering the same 163 points run.sh does:
 
@@ -13,7 +14,10 @@ Requests per DUT, covering the same 163 points run.sh does:
   ``extra-c<k>/``. Five instances in one 9 ms transient cannot fit the
   fleet's per-unit ceiling (one such unit measured 3127 s against a 3480 s
   ``timeout_s`` that is already the 1-unit maximum -- issue #738), so the
-  deck shape is one instance per request, not five in one transient.
+  deck shape is one instance per request, not five in one transient. With
+  ``--backend batch`` every request of the invocation is in flight at once,
+  and ``--wait-for-capacity`` (``batch.capacity_wait_s``, 600 s by default)
+  is how long each one keeps re-launching through a fleet capacity refusal.
 
 Measurement definitions are tb_soft_start.spice.in's own ``meas`` lines,
 moved to top-level ``.meas`` cards; ``slope_vpms`` is 1.0 V over
@@ -37,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -91,7 +96,7 @@ def measurements(n: int) -> list:
     return out
 
 
-def job(name, dut, configs, axes) -> kb.Job:
+def job(name, dut, configs, axes, wait_s: int = kb.DEFAULT_CAPACITY_WAIT_S) -> kb.Job:
     # stage_model_inputs: a record that claims the pinned open_pdks revision
     # (sim/harness/pdk.py) must show `worker_environment.pdk.models_staged:
     # true` (sim/README.md) -- the ship-this-host's-models route, not a trust
@@ -101,7 +106,7 @@ def job(name, dut, configs, axes) -> kb.Job:
     return kb.Job(name=name, body=body(configs), dut_netlist=dut,
                   analysis={"kind": "tran", "args": "1u 9m"},
                   measurements=measurements(len(configs)), timeout_s=3480,
-                  stage_model_inputs=True, **axes)
+                  stage_model_inputs=True, batch={"capacity_wait_s": wait_s}, **axes)
 
 
 def derive(v: dict, k: int) -> dict:
@@ -126,6 +131,11 @@ def main(argv=None, *, preflight=None) -> int:
     ap.add_argument("--process", default=None,
                     help="shard: run one process corner only (e.g. tt); output goes to <part>-<process>/ "
                          "so each batch job stays under the fleet's 3600 s whole-job ceiling")
+    ap.add_argument("--wait-for-capacity", type=int, default=kb.DEFAULT_CAPACITY_WAIT_S, metavar="SECONDS",
+                    help="batch.capacity_wait_s of every request: how long klt re-launches a job the "
+                         "fleet refuses for capacity (batch_no_capacity, batch_concurrency_cap) before "
+                         "it fails (default: the dispatch-host rule's %(default)s s). The staged request "
+                         "carries it, so a resumable re-run of the same record must repeat it")
     args = ap.parse_args(argv)
     dest, refused = tb_adapter.begin_run(REPO, "soft-start", args.record_id, args.only, preflight)
     if refused is not None:
@@ -156,16 +166,40 @@ def main(argv=None, *, preflight=None) -> int:
         else:
             requests.append((part, configs, axes))
 
-    rows = []
-    for part, configs, axes in requests:
+    def submit(item):
+        part, configs, axes = item
         ax = kb.only_axes(args.only) or dict(axes)
         sub = part
         if args.process:
             ax["process"] = (args.process,)
             sub = f"{part}-{args.process}"
-        res = run_ab(lambda n, d, c=configs, a=ax: job(n, d, c, a), Path(args.dut), args.baseline_ref,
-                     dest / sub, REPO, backend=args.backend,
+        res = run_ab(lambda n, d, c=configs, a=ax: job(n, d, c, a, args.wait_for_capacity), Path(args.dut),
+                     args.baseline_ref, dest / sub, REPO, backend=args.backend,
                      run_root=REPO / "sim" / ".work" / "soft-start" / args.record_id / sub)
+        return configs, res
+
+    def held(item):
+        try:
+            return submit(item)
+        except kb.KltError as exc:
+            return item[1], exc
+
+    # On the batch backend every request is in flight at once, so a fleet
+    # whose launch is refused for capacity keeps each job retrying on its own
+    # --wait-for-capacity budget from the start (issue #783); any other
+    # backend, and an --only point, goes one request at a time and stops at
+    # its first failure. In flight together, a request that fails does not
+    # cost the others what they collected: its error is held back until
+    # their rows are staged, then raised.
+    parallel = args.backend == "batch" and not args.only
+    with ThreadPoolExecutor(max_workers=len(requests) if parallel else 1) as pool:
+        collected = list(pool.map(held if parallel else submit, requests))
+
+    rows = []
+    failed = [r for _, r in collected if isinstance(r, kb.KltError)]
+    for configs, res in collected:
+        if isinstance(res, kb.KltError):
+            continue
         for tag, vals in res.items():
             for cid, v in sorted(vals.items()):
                 for k, (cout, esr, rload) in enumerate(configs, 1):
@@ -176,7 +210,10 @@ def main(argv=None, *, preflight=None) -> int:
     out = dest / (f"summary-{args.process}.csv" if args.process else "summary.csv")
     # Split-part/shard invocations accumulate into one staged record (#646):
     # merge with any summary a previous one wrote instead of clobbering it (#704).
-    write_summary_csv(rows, out, keys, merge_key=("dut", "corner", "cout", "esr", "rload"))
+    if rows:
+        write_summary_csv(rows, out, keys, merge_key=("dut", "corner", "cout", "esr", "rload"))
+    if failed:
+        raise failed[0]
     shards = ""
     if remaining:
         shards = ("shards  : still to run for this record -- " + "; ".join(remaining)
