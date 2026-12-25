@@ -102,6 +102,10 @@ _VECTOR_READ = re.compile(r"\b[vi]\(", re.IGNORECASE)
 #: a plot-qualified read, ``ac1.ph_ugbw`` or ``op1.v(x1.tail)``
 _QUALIFIED = re.compile(r"\b(?:op|dc|ac|tran|noise|tf|sens|pz|disto)\d+\.\w+(?:\([^()]*\))?", re.IGNORECASE)
 
+#: one ``v(node)=volts`` pair of a ``--nodeset`` seed file: a SPICE node name,
+#: hierarchical or not (``vout_full``, ``xdut_en.xilimit.clg``), and a number
+_SEED_PAIR = re.compile(r"v\([A-Za-z_][A-Za-z0-9_.]*\)=[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
 
 class UnsupportedTb(ValueError):
     """The manifest asks for something the single-analysis request cannot say."""
@@ -429,6 +433,47 @@ def grade(tb: tbmod.Testbench, values: dict) -> bool:
                for key, lim in tb.checks.items())
 
 
+def seeded(args) -> list[str]:
+    """The ``.nodeset`` card bodies named by a run's ``--nodeset FILE`` options.
+
+    A seed file holds ``v(node)=volts`` pairs, whitespace-separated, ``*`` as
+    a comment; each of its non-empty lines becomes one ``.nodeset`` card.
+    A ``.nodeset`` is ngspice's first guess, released after the first Newton
+    iteration: it cannot constrain the converged answer, only which of a
+    deck's DC solutions the iteration reaches. A cold start of the
+    quiescent-current bench falls through its whole continuation ladder at
+    ss / -40 C / 2.97 V (issue #783); seeded with the node voltages of the
+    physical branch it converges directly. Which rung or root a corner
+    reaches is a property of the numerical path, not of the circuit
+    (sim/README.md, "A verdict can move without the circuit moving"), so a
+    seed file is a per-point aid and needs ``--only``: a seed a whole grid
+    should share belongs in ``tb.json``'s ``nodeset``, where every record
+    made from that bench carries it.
+    """
+    files = getattr(args, "nodeset", None) or []
+    if not files:
+        return []
+    if not getattr(args, "only", None):
+        raise SystemExit("--nodeset needs --only: a .nodeset seed is validated against one corner's "
+                         "numerical path, not physics; a seed for a whole grid belongs in tb.json")
+    cards = []
+    for name in files:
+        try:
+            text = Path(name).read_text()
+        except OSError as exc:
+            raise SystemExit(f"--nodeset {name}: cannot read ({exc.strerror})") from None
+        for line in text.splitlines():
+            pairs = line.split("*", 1)[0].split()
+            bad = [p for p in pairs if not _SEED_PAIR.fullmatch(p)]
+            if bad:
+                raise SystemExit(f"--nodeset {name}: {bad[0]!r} is not v(node)=volts")
+            if pairs:
+                cards.append(" ".join(pairs))
+    if not cards:
+        raise SystemExit(f"--nodeset {', '.join(files)}: no v(node)=volts pair in the file")
+    return cards
+
+
 def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None = None,
          extra_measurements: list[dict] | None = None, preflight=None, **job_opts) -> int:
     """The whole ``klt_run.py`` for a bench: grid -> fleet -> staging tree.
@@ -443,6 +488,11 @@ def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None 
     is probed before any fleet time is spent, and an unstorable run exits
     :data:`EXIT_NOT_STORED` having written nothing
     (:func:`refuse_unstorable_run`).
+
+    ``--param`` overrides a ``tb.json`` ``params`` entry. ``--nodeset FILE``
+    appends the file's ``.nodeset`` first guesses after the request body --
+    the bench's whole body, generated or overridden, comes first -- on an
+    ``--only`` point only (:func:`seeded`).
 
     ``body_override`` / ``extra_measurements`` are :func:`job`'s; only a
     single-analysis bench with a swept supply supports them.
@@ -462,6 +512,9 @@ def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None 
     add_ab_args(ap, repo)
     ap.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
                     help="override a tb.json `params` entry for this run (repeatable), e.g. --param esr_val=0.2")
+    ap.add_argument("--nodeset", action="append", default=[], metavar="FILE",
+                    help="a file of `.nodeset` first guesses (v(node)=volts pairs) appended to the "
+                         "request body (repeatable); a DC start point only, needs --only")
     # A bench with no `dut_netlist` of its own (an amplifier cell bench) runs its
     # first design include; `--dut` re-points it.
     if len(tb.design_netlists) > 1:
@@ -475,12 +528,17 @@ def main(testbench_dir: Path, doc: str, argv=None, *, body_override: str | None 
     if unknown:
         raise SystemExit(f"--param {', '.join(unknown)}: not in {tb.name}'s tb.json params {sorted(tb.params)}")
     tb = replace(tb, params={**tb.params, **overrides})
+    seeds = seeded(args)
     dest, refused = begin_run(repo, tb.experiment, args.record_id, args.only, preflight)
     if refused is not None:
         return refused
     hooks = {"body_override": body_override, "extra_measurements": extra_measurements}
-    if (body_override is not None or extra_measurements) and (chained or supply_in_waveform(tb)):
-        raise UnsupportedTb(f"{tb.name}: body_override/extra_measurements need a single-analysis bench with a swept supply")
+    if seeds:
+        hooks["body_override"] = (body(tb) if body_override is None else body_override) \
+            + "".join(f"\n.nodeset {card}" for card in seeds)
+    if (hooks["body_override"] is not None or extra_measurements) and (chained or supply_in_waveform(tb)):
+        raise UnsupportedTb(f"{tb.name}: body_override/extra_measurements/--nodeset need a single-analysis "
+                            "bench with a swept supply")
     # Resolved last, immediately before the first request: every refusal above
     # is cheap and PDK-free, so the fail-closed gates hold on a host with no
     # PDK install (the lane CI calls "no PDK required"). Only the fleet request

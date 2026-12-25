@@ -12,6 +12,12 @@ backend. Output: the git-ignored staging tree
 ``sim/.work/.stage/quiescent-current/sim/quiescent-current/corners/<record-id>/``; it becomes evidence only
 when ``PYTHONPATH=sim python3 -m harness.klt_record quiescent-current --record-id <id>``
 stores the bytes and mints the record (DR-0044).
+
+One corner needs a first guess: at ss / -40 C / 2.97 V a cold ``op`` falls
+through ngspice's whole continuation ladder for both DUTs (issue #783). Run
+that point with ``--only ss,-40,2.97 --backend batch --nodeset <seed>``, where
+the seed is ``harness.klt_seed --sweep vilc 0 50m 1m`` applied to this bench's
+staged ``body.spice`` (sim/README.md, "A seed is a per-point aid").
 """
 
 from __future__ import annotations

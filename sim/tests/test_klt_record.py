@@ -241,6 +241,13 @@ class StoreRun(unittest.TestCase):
         self.assertIn("is a **manifest `name`**", text)
         self.assertIn("`klt-sim-1`", text)   # the flat layout's job, via jobs()
 
+    def test_the_driver_line_names_the_param_and_nodeset_options(self):
+        self._mint(extra=["--nodeset", "seed-a.txt", "--nodeset", "seed-b.txt"])
+        text = (self.exp / "records" / f"{self.RID}.md").read_text()
+        driver = next(ln for ln in text.splitlines() if ln.startswith("- **Driver**"))
+        self.assertEqual(driver, f"- **Driver**: `python3 sim/{SLUG}/testbench/klt_run.py "
+                         f"--record-id {self.RID} --nodeset seed-a.txt --nodeset seed-b.txt`")
+
     def test_a_store_failure_commits_nothing_and_keeps_the_staged_run(self):
         self.assertEqual(self._mint(fail="broker_unreachable"), kr.EXIT_NOT_STORED)
         self.assertFalse((self.repo / "manifests").exists())

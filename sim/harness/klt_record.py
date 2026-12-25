@@ -435,6 +435,8 @@ def main(argv=None) -> int:
     ap.add_argument("--record-id", required=True)
     ap.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
                     help="the --param overrides the klt_run.py run used (recorded on the Driver line)")
+    ap.add_argument("--nodeset", action="append", default=[], metavar="FILE",
+                    help="the --nodeset seed files the klt_run.py run used (recorded on the Driver line)")
     args = ap.parse_args(argv)
     exp = REPO / "sim" / args.slug
     tb = tbmod.load(exp / "testbench")
@@ -455,7 +457,9 @@ def main(argv=None) -> int:
     dut_sha = tb.include_provenance(REPO)[0]["sha256"]
     priors = sorted(p for p in (exp / "records").glob("*.md") if p.stem != rid)
     text = render(tb, rid, load_grid(corner_dir, tb), jobs(corner_dir), priors[-1] if priors else None,
-                  dut_rel, dut_sha, f"python3 sim/{slug}/testbench/klt_run.py --record-id {rid}{driver_args(overrides)}")
+                  dut_rel, dut_sha,
+                  f"python3 sim/{slug}/testbench/klt_run.py --record-id {rid}{driver_args(overrides)}"
+                  + "".join(f" --nodeset {f}" for f in args.nodeset))
     # DR-0044: the bytes go to the artifact store and git keeps the manifest,
     # the record, the netlist snapshot and the `klt-report.json` envelopes.
     # Order is fail-closed: stage the snapshot outside sim/, store everything

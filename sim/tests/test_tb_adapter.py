@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -452,6 +453,7 @@ class StagedOutput(unittest.TestCase):
 
         def fake_run_ab(job_factory, dut, baseline_ref, dest, repo, **kw):
             calls["dest"] = dest
+            calls["bodies"] = {tag: job_factory(tag, Path(dut)).body for tag in ("new", "baseline")}
             # Read at submit time: the pin must already be in place by now.
             calls["pdk_root"] = os.environ.get("PDK_ROOT")
             Path(dest).mkdir(parents=True, exist_ok=True)
@@ -531,6 +533,94 @@ class StagedOutput(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             self._run(["--record-id", existing], lambda repo: None, find_pdk=_no_pdk)
         self.assertIn("append-only", str(cm.exception))
+
+
+class NodesetSeed(unittest.TestCase):
+    """``--nodeset FILE`` appends ``.nodeset`` first guesses to an ``--only`` run (issue #783)."""
+
+    def test_each_file_line_is_one_card_and_a_star_comment_is_free_text(self):
+        class Args:
+            nodeset = ["a.txt", "b.txt"]
+            only = "ss,-40,2.97"
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a.txt").write_text(
+                "* where it came from\nv(vout)=1.8 v(xdut.fb)=1.2   * trailing note\n\n"
+                "v(bg)=1.3\n")
+            (Path(tmp) / "b.txt").write_text("v(clg)=2.97\n")
+            Args.nodeset = [f"{tmp}/a.txt", f"{tmp}/b.txt"]
+            self.assertEqual(ta.seeded(Args()), ["v(vout)=1.8 v(xdut.fb)=1.2", "v(bg)=1.3", "v(clg)=2.97"])
+
+    def test_no_file_is_no_seed_and_a_grid_cannot_carry_one(self):
+        class Args:
+            nodeset = []
+            only = None
+        self.assertEqual(ta.seeded(Args()), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp) / "s.txt"
+            seed.write_text("v(vout)=1.8\n")
+            Args.nodeset = [str(seed)]
+            with self.assertRaises(SystemExit) as cm:
+                ta.seeded(Args())
+            self.assertIn("needs --only", str(cm.exception))
+
+    def test_malformed_pairs_and_empty_files_are_refused(self):
+        class Args:
+            only = "ss,-40,2.97"
+        for text in ("vout=1.8", "v(v-sweep)=0.05", "v(vout)=up", "v(1v)=2"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                seed = Path(tmp) / "s.txt"
+                seed.write_text(text + "\n")
+                Args.nodeset = [str(seed)]
+                with self.assertRaises(SystemExit) as cm:
+                    ta.seeded(Args())
+                self.assertIn("is not v(node)=volts", str(cm.exception))
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp) / "s.txt"
+            seed.write_text("* only a comment\n")
+            Args.nodeset = [str(seed)]
+            with self.assertRaises(SystemExit) as cm:
+                ta.seeded(Args())
+            self.assertIn("no v(node)=volts pair", str(cm.exception))
+            Args.nodeset = [f"{tmp}/missing.txt"]
+            with self.assertRaises(SystemExit) as cm:
+                ta.seeded(Args())
+            self.assertIn("cannot read", str(cm.exception))
+
+    def test_the_seed_lands_after_the_whole_bench_body_of_both_duts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp) / "s.txt"
+            seed.write_text("* issue #783\nv(vout_1ma)=1.8 v(vout_50ma)=1.8\n")
+            rc, calls = StagedOutput._run(self, ["--record-id", "zz-nodeset", "--only", "tt,27,3.30",
+                                   "--nodeset", str(seed), "--baseline-ref", "HEAD"], lambda repo: None)
+            self.assertEqual(rc, 0)
+            for tag in ("new", "baseline"):
+                body = calls["bodies"][tag]
+                self.assertTrue(body.endswith("\n.nodeset v(vout_1ma)=1.8 v(vout_50ma)=1.8"), tag)
+                self.assertEqual(body.count("\n.nodeset "), 1, tag)
+                self.assertLess(body.index('.include "dut.spice"'), body.index("\n.nodeset "), tag)
+            rc, calls = StagedOutput._run(self, ["--record-id", "zz-noseed", "--only", "tt,27,3.30"], lambda repo: None)
+            self.assertEqual(rc, 0)
+            self.assertNotIn(".nodeset", calls["bodies"]["new"])
+
+    def test_a_bench_whose_requests_take_no_body_of_their_own_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp) / "s.txt"
+            seed.write_text("v(vout)=1.8\n")
+            for slug in ("psrr-vs-freq", "load-transient"):
+                with self.subTest(slug=slug), self.assertRaises(ta.UnsupportedTb) as cm:
+                    ta.main(SIM_DIR / slug / "testbench", "doc",
+                            ["--record-id", "zz-nodeset-shape", "--only", "tt,27,3.30",
+                             "--nodeset", str(seed)], preflight=_no_pdk)
+                self.assertIn("--nodeset", str(cm.exception))
+
+    def test_a_seed_without_only_is_refused_before_the_store_is_probed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp) / "s.txt"
+            seed.write_text("v(vout)=1.8\n")
+            with self.assertRaises(SystemExit) as cm:
+                StagedOutput._run(self, ["--record-id", "zz-nodeset-grid", "--nodeset", str(seed)], _no_pdk,
+                          find_pdk=_no_pdk)
+            self.assertIn("needs --only", str(cm.exception))
 
 
 class Grade(unittest.TestCase):

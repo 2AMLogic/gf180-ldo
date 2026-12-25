@@ -390,6 +390,22 @@ the same way as `ngspice binary sha256` and `Host`:
   the marginal corner on one DUT created a new failure at a *different*
   corner on the next one). Any future seed must re-run that A/B on the DUT
   current at the time.
+- **A seed is a per-point aid (`klt_run.py --nodeset FILE`, issue #783).** When
+  one corner falls through the whole ladder (the quiescent-current bench at
+  ss / −40 °C / 2.97 V, for the DR-0037 servo DUT and the ideal-source
+  baseline alike), `PYTHONPATH=sim python3 -m harness.klt_seed --body
+  <body.spice> --only <corner> --sweep <source> <start> <stop> <step> --out
+  <file>` derives a seed from one local `ngspice -b` for that corner alone: a
+  `dc` continuation sweep of a bench source through the body a driver stages
+  (an `--only <corner> --backend local` debug run leaves it under the staging
+  tree), and every node voltage at its last point. `klt_run.py --only <corner>
+  --nodeset FILE` then appends those `.nodeset` cards after the bench's own
+  request body, on the batch backend as usual. It is refused without
+  `--only`: a seed is validated against one corner's numerical path, so a
+  seed a whole grid should share belongs in `tb.json`'s `nodeset`, where
+  every record made from that bench carries it. The seeded `op` still has to
+  converge on its own and is graded by the bench's own checks, and a record
+  that used a seed should store the seed file with its other bytes.
 - **The last rung is fatal, not marginal (#310).** Everything above applies
   to the first four rungs. A log showing the ladder fell *through*
   `source-stepping` — `Warning: source stepping failed` followed by
