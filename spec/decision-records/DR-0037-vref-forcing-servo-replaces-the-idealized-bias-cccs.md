@@ -134,3 +134,46 @@ The settled-loop injection is between `ERRAMP_OUT` and `PASS_GATE`.
 Main-loop margins during soft-start hand-over have only pre-servo evidence.
 The internal VREF-forcing loop margin is unmeasured. Neither hand-over nor
 internal-loop margins have a #320 acceptance threshold. [Hand-over record 20260910-015601-2387ece](../../sim/soft-start-loop-gain/records/20260910-015601-2387ece.md)
+
+## Update (2026-12-25, issue #783, proposed)
+
+Status stays `proposed`. The two measurements the 2026-11-20 update left open
+were attempted again on the batch fleet.
+
+**Extra-capacitor ramp comparison: still open.** The paired `--part extra`
+run (five configurations, 20 points each, both DUTs) did not complete: the
+batch fleet refused its launches. There is still no ideal-source slope for
+the 100 extra points, so the like-for-like verdict the 2026-11-20 update
+asked for cannot be given. `sim/soft-start/testbench/extra_pair.py` turns
+that run's staged summary into the per-point table once a fleet run
+completes.
+
+**Iq pair at ss / −40 °C / 2.97 V: recorded.**
+[20261225-iq-783-ss-n40c-297v](../../sim/quiescent-current/records/20261225-iq-783-ss-n40c-297v.md)
+runs the unchanged quiescent-current bench on both DUTs in one batch run
+(jobs `klt-sim-66792f14a181` and `klt-sim-61c5490b83c5`, same runner version
+and ngspice build) with a `.nodeset` first guess on every node. A cold `op`
+at that corner falls through ngspice's whole continuation ladder for both
+DUTs, and a seed on the two output nodes alone changes nothing; seeded with
+the last point of a `dc vilc 0 50m 1m` load continuation, the recipe the
+#472 benches use, both operating points converge on the first Newton pass
+with 50.0 mA delivered and `VOUT` at 1.79948 V. Servo: 9.3213 µA enabled
+with no load and 9.2356 µA at 50 mA. Ideal source: 8.8991 and 8.8134 µA. The
+servo costs +0.422 µA, the low end of its +0.42 to +0.92 µA range; disabled
+current is 0.221 nA against 0.105 nA. The paired Iq comparison now covers 81
+of 81 corners. The method is `klt_run.py --nodeset FILE` with
+`harness.klt_seed` (sim/README.md, "A seed is a per-point aid").
+
+**Batch submission, 2026-12-25.** The submit path works from the host used:
+the fleet accepted every request and answered by job id. Most launches were
+refused with `batch_no_capacity` or `batch_concurrency_cap`: 0-128 vCPU were
+in use while 192-2656 vCPU were held by launch reservations against a 224
+vCPU budget, the oldest reservation 18 h old. The refusals ran through the
+harness's 600 s capacity wait and through longer waits of 3000 s, 2400 s and
+1100 s. The two Iq requests did launch, 40 minutes apart. Job ids and wall
+times are on issue #783. No local grid was run.
+
+**Recommendation: defer**, as on 2026-11-20. The extra-capacitor comparison
+is unmeasured. EN = 0 current is measured non-zero. Ratification should
+follow the paired extra run and the operator's disposition of the EN = 0
+clause in #320.
