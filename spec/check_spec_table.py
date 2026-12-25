@@ -36,11 +36,8 @@ whitespace is normalized. Historical context or evidence edits inside a note
 are therefore amendments too. A missing section, duplicate ids, text before
 the first id or an unrecognized boundary fails.
 
-Schema migration: a schema_version 1 (table-only) lock is accepted only as a
-base. Migrating to version 2 passes only if the base and candidate notes are
-identical, so it cannot hide a simultaneous note edit. Once a base lock is
-version 2 the candidate must be version 2 too (no notes-lock deletion or
-downgrade).
+Exactly one lock schema is accepted, in the tree and at the base: a lock at any
+other schema_version (including the retired table-only version 1) fails.
 
 An empty base (a merge-queue run without github.event.merge_group.base_sha,
 issue #743), any Git failure (missing ref, unreadable object) or malformed
@@ -65,7 +62,6 @@ README = "README.md"
 LOCK = "spec/spec-table-lock.json"
 DR_DIR = "spec/decision-records"
 SCHEMA_VERSION = 2
-LEGACY_SCHEMA_VERSION = 1
 NOTE_PREFIX = "note:"
 
 # `spec/` is a standalone tree -- CI runs this as `python3 spec/check_spec_table.py`
@@ -232,9 +228,9 @@ def parse_lock(text: str, label: str = "lock") -> dict:
     if not isinstance(obj, dict) or "schema_version" not in obj:
         raise CheckError("%s: top level must be an object with schema_version" % label)
     ver = obj["schema_version"]
-    if type(ver) is not int or ver not in (LEGACY_SCHEMA_VERSION, SCHEMA_VERSION):
+    if type(ver) is not int or ver != SCHEMA_VERSION:
         raise CheckError("%s: unsupported schema_version %r" % (label, ver))
-    keys = {"schema_version", "rows", "amendments"} | ({"notes"} if ver == SCHEMA_VERSION else set())
+    keys = {"schema_version", "rows", "notes", "amendments"}
     if set(obj) != set(keys):
         raise CheckError("%s: schema_version %d must have exactly %s" % (label, ver, ", ".join(sorted(keys))))
     if not isinstance(obj["rows"], dict) or not obj["rows"]:
@@ -250,20 +246,19 @@ def parse_lock(text: str, label: str = "lock") -> dict:
             raise CheckError("%s: row %r is not normalized" % (label, name))
         if r["hash"] != row_hash(r["target"], r["stretch"]):
             raise CheckError("%s: row %r hash does not match its values" % (label, name))
-    if ver == SCHEMA_VERSION:
-        if not isinstance(obj["notes"], dict) or not obj["notes"]:
-            raise CheckError("%s: notes must be a non-empty object" % label)
-        for nid, n in obj["notes"].items():
-            if (
-                not isinstance(n, dict)
-                or set(n) != {"text", "hash"}
-                or not all(isinstance(n[k], str) for k in n)
-            ):
-                raise CheckError("%s: note %r must be {text, hash} strings" % (label, nid))
-            if not NOTE_ID_RE.match(nid + ".") or n["text"] != norm(n["text"]) or not n["text"]:
-                raise CheckError("%s: note %r is not a normalized note id/text" % (label, nid))
-            if n["hash"] != note_hash(n["text"]):
-                raise CheckError("%s: note %r hash does not match its text" % (label, nid))
+    if not isinstance(obj["notes"], dict) or not obj["notes"]:
+        raise CheckError("%s: notes must be a non-empty object" % label)
+    for nid, n in obj["notes"].items():
+        if (
+            not isinstance(n, dict)
+            or set(n) != {"text", "hash"}
+            or not all(isinstance(n[k], str) for k in n)
+        ):
+            raise CheckError("%s: note %r must be {text, hash} strings" % (label, nid))
+        if not NOTE_ID_RE.match(nid + ".") or n["text"] != norm(n["text"]) or not n["text"]:
+            raise CheckError("%s: note %r is not a normalized note id/text" % (label, nid))
+        if n["hash"] != note_hash(n["text"]):
+            raise CheckError("%s: note %r hash does not match its text" % (label, nid))
     if not isinstance(obj["amendments"], list):
         raise CheckError("%s: amendments must be an array" % label)
     for a in obj["amendments"]:
@@ -412,11 +407,6 @@ def current_tree_check(readme: str, lock_text: str | None) -> tuple[dict, dict, 
     if lock_text is None:
         raise CheckError("%s is missing" % LOCK)
     lock = parse_lock(lock_text, LOCK)
-    if lock["schema_version"] != SCHEMA_VERSION:
-        raise CheckError(
-            "%s is legacy schema_version %d (table-only); migrate with --write (notes must be unchanged)"
-            % (LOCK, lock["schema_version"])
-        )
     want = {**table_hashes(table), **notes_hashes(notes)}
     have = {k: v["hash"] for k, v in lock["rows"].items()}
     have.update({NOTE_PREFIX + k: v["hash"] for k, v in lock["notes"].items()})
@@ -473,15 +463,6 @@ def base_check(base: dict, cand_table: dict, cand_notes: dict, cand_lock: dict, 
             raise CheckError("bootstrap lock must have an empty amendments ledger")
         return []
     base_lock = parse_lock(base["lock"], "base " + LOCK)
-    if cand_lock["schema_version"] < base_lock["schema_version"]:
-        raise CheckError("lock schema downgrade (%d -> %d)" % (base_lock["schema_version"], cand_lock["schema_version"]))
-    if base_lock["schema_version"] < SCHEMA_VERSION:
-        note_trans = [t for t in trans if t[0].startswith(NOTE_PREFIX)]
-        if note_trans:
-            raise CheckError(
-                "lock schema migration %d -> %d must not change ratified notes, but differ: %s"
-                % (base_lock["schema_version"], SCHEMA_VERSION, ", ".join(_label(t[0]) for t in note_trans))
-            )
     ba, ca = base_lock["amendments"], cand_lock["amendments"]
     if ca[: len(ba)] != ba or len(ca) < len(ba):
         raise CheckError("existing amendment history was rewritten, reordered or removed")
@@ -529,9 +510,7 @@ def run_write(root: Path, base_ref: str | None, dr: str | None) -> str:
             old = parse_lock(lock_text, LOCK)
             if {k: v["hash"] for k, v in old["rows"].items()} != table_hashes(table):
                 raise CheckError("table differs from lock: amending requires --base <ref> --dr DR-NNNN")
-            if old["schema_version"] == SCHEMA_VERSION and (
-                {NOTE_PREFIX + k: v["hash"] for k, v in old["notes"].items()} != notes_hashes(notes)
-            ):
+            if {NOTE_PREFIX + k: v["hash"] for k, v in old["notes"].items()} != notes_hashes(notes):
                 raise CheckError("ratified notes differ from lock: amending requires --base <ref> --dr DR-NNNN")
             text = render_lock(table, notes, old["amendments"])
     else:
@@ -547,8 +526,6 @@ def run_write(root: Path, base_ref: str | None, dr: str | None) -> str:
                 raise CheckError("--dr given but base has no lock; bootstrap cannot carry amendments")
             text = render_lock(table, notes, [])
         else:
-            if base_lock["schema_version"] < SCHEMA_VERSION and any(t[0].startswith(NOTE_PREFIX) for t in trans):
-                raise CheckError("lock schema migration cannot carry ratified-note changes")
             if trans and dr is None:
                 raise CheckError("table/notes changed vs base: pass --dr DR-NNNN naming the authorizing record")
             if dr is not None:
