@@ -2,6 +2,10 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-25
+
+- **PR #520**: sim: parameterise load-transient output network, add --param override and recovery measures
+
 ### 2026-10-24
 
 - **PR #517**: refactor: restore helper names and wrap long line in gen_gds
