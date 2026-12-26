@@ -54,7 +54,7 @@ from harness import deck  # noqa: E402
 from harness import klt_batch as kb  # noqa: E402
 from harness import tb_adapter  # noqa: E402
 from harness.klt_ab import (ABError, add_ab_args, discard_summary_rows, run_ab,  # noqa: E402
-                            write_summary_csv)
+                            stale_tags, write_summary_csv)
 
 MAIN = [("1u", "0.1", "36")]
 EXTRA = [("0.33u", "0.001", "36"), ("0.33u", "0.5", "36"), ("4.7u", "0.001", "36"),
@@ -179,17 +179,19 @@ def main(argv=None, *, preflight=None) -> int:
         else:
             requests.append((part, configs, axes))
 
-    def submit(item):
-        part, configs, axes = item
+    def prepare(part, configs, axes):
         ax = kb.only_axes(args.only) or dict(axes)
         sub = part
         if args.process:
             ax["process"] = (args.process,)
             sub = f"{part}-{args.process}"
+        return sub, configs, lambda n, d: job(n, d, configs, ax, args.wait_for_capacity)
+
+    def submit(item):
+        sub, configs, factory = item
         failures = {}
         try:
-            res = run_ab(lambda n, d, c=configs, a=ax: job(n, d, c, a, args.wait_for_capacity), Path(args.dut),
-                         args.baseline_ref, dest / sub, REPO, backend=args.backend,
+            res = run_ab(factory, Path(args.dut), args.baseline_ref, dest / sub, REPO, backend=args.backend,
                          run_root=REPO / "sim" / ".work" / "soft-start" / args.record_id / sub)
         except ABError as exc:
             res, failures = exc.results, exc.failures
@@ -198,11 +200,16 @@ def main(argv=None, *, preflight=None) -> int:
         return sub, configs, res, failures
 
     out = dest / (f"summary-{args.process}.csv" if args.process else "summary.csv")
-    # An earlier invocation's rows for these configurations may describe other
-    # inputs. Drop them all before submitting: run_ab hands back every saved
-    # result whose identity still matches (issue #796), so only those and
-    # this run's own results are merged in again.
-    discard_summary_rows(out, ("cout", "esr", "rload"), {c for _, configs, _ in requests for c in configs})
+    requests = [prepare(*r) for r in requests]
+    # An earlier invocation's rows measured on other inputs must not survive
+    # into this one, whether or not their request solves or is even reached.
+    # Every request is staged and compared before the summary changes, so an
+    # invocation that cannot stage leaves it alone.
+    if out.exists():
+        stale = {(tag, *c) for sub, configs, factory in requests
+                 for tag in stale_tags(factory, Path(args.dut), args.baseline_ref, dest / sub, REPO)
+                 for c in configs}
+        discard_summary_rows(out, ("dut", "cout", "esr", "rload"), stale)
 
     # On the batch backend every request is in flight at once, so a fleet
     # whose launch is refused for capacity keeps each job retrying on its own

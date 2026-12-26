@@ -446,6 +446,48 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
         self.assertEqual(cm.exception.code, 2)
         self.assertEqual(marker.read_text(), before)
 
+    def _complete_extra_run(self) -> tuple[Path, list]:
+        """Solve all ten ``extra`` DUT runs; returns ``(run_root, rows)``."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        solved = {(f"extra-c{k}", tag) for k in range(1, 6) for tag in ("new", "baseline")}
+        self._fake_fleet(solved, ["--backend", "batch"], run_root=root, fails=False)
+        _, rows = self._summary_rows("summary.csv")
+        self.assertEqual(len(rows), 10)
+        return root, rows
+
+    def test_an_early_stop_keeps_the_rows_of_requests_it_never_reached(self):
+        root, before = self._complete_extra_run()
+        submitted = self._fake_fleet(set(), ["--part", "both"], run_root=root)
+        self.assertEqual(sorted(submitted), [("main", "baseline"), ("main", "new")])
+        self.assertEqual(self._summary_rows("summary.csv")[1], before)
+
+    def test_an_early_stop_still_drops_an_unreached_row_of_another_candidate(self):
+        root, _ = self._complete_extra_run()
+        dut = root / "candidate.spice"
+        dut.write_text("* another candidate\n")
+        self._fake_fleet(set(), ["--dut", str(dut)], run_root=root)
+        _, rows = self._summary_rows("summary.csv")
+        self.assertEqual([r["dut"] for r in rows], ["baseline"] * 5)
+
+    def test_a_malformed_only_leaves_the_summary_alone(self):
+        root, before = self._complete_extra_run()
+        with self.assertRaises(ValueError):
+            self._fake_fleet(set(), ["--only", "tt,27"], run_root=root, fails=False)
+        self.assertEqual(self._summary_rows("summary.csv")[1], before)
+
+    def test_a_damaged_saved_report_costs_no_other_request_its_outcome(self):
+        root, _ = self._complete_extra_run()
+        report = self._staged() / "extra-c3" / "baseline" / "klt-report.json"
+        report.write_text(report.read_text()[:20])
+        submitted = self._fake_fleet(set(), ["--backend", "batch"], run_root=root)
+        # Only the damaged one is run again; the other nine are still cached.
+        self.assertEqual(submitted, [("extra-c3", "baseline")])
+        self.assertEqual(len(self._summary_rows("summary.csv")[1]), 10)
+        self.assertIn("baseline: batch_no_capacity job-extra-c3-baseline",
+                      self.stderr.getvalue())
+
     def test_split_part_shards_at_one_process_accumulate_into_summary_tt(self):
         # Both parts at a fixed --process resolve to one summary-<process>.csv;
         # the second must merge, not clobber (#704).
