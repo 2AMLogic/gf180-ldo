@@ -121,6 +121,24 @@ def write_summary_csv(rows: list[dict], path: Path, keys: list[str] | None = Non
     print(f"wrote {path}")
 
 
+def discard_summary_rows(path: Path, key: tuple[str, ...], values: set[tuple]) -> None:
+    """Drop from ``path`` every row whose ``key`` columns are in ``values``.
+
+    A ``merge_key`` merge keeps any row a later run does not produce, so a
+    driver calls this before it submits: a row then comes back only from a
+    result :func:`run_ab` accepted for the current inputs.
+    """
+    if not path.exists():
+        return
+    with open(path, newline="") as f:
+        reader = csv.DictReader(f)
+        fields = list(reader.fieldnames or [])
+        old = list(reader)
+    kept = [r for r in old if tuple(r.get(k) for k in key) not in values]
+    if len(kept) != len(old):
+        write_summary_csv(kept, path, fields)
+
+
 def _sha256(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 

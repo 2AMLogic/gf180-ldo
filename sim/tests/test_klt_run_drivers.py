@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from harness import pdk as pdk_mod  # noqa: E402
 from harness.loader import load_script  # noqa: E402
+from harness import klt_ab  # noqa: E402
 from harness.klt_ab import write_summary_csv  # noqa: E402
 import driver_routing as drt  # noqa: E402
 
@@ -330,11 +331,12 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
                     self._main(["--record-id", self.rid, "--part", "extra", *argv], lambda repo: None)
                 self.assertEqual(seen, ["extra-c1"])
 
-    def _fake_fleet(self, solved: set, argv: list) -> list:
+    def _fake_fleet(self, solved: set, argv: list, *, fails: bool = True,
+                    run_root: Path | None = None) -> list:
         """Drive the real ``run_ab`` with only ``klt`` faked: the ``(request,
         dut)`` pairs in ``solved`` report one row, every other one is refused
         with its own job id. Returns the pairs submitted."""
-        real_run_ab, submitted = self.mod.run_ab, []
+        real_run_ab, submitted = klt_ab.run_ab, []
 
         def _stage(job, workdir):
             workdir.mkdir(parents=True, exist_ok=True)
@@ -344,26 +346,31 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
             return workdir / "request.json"
 
         def _klt(req, outdir, **kw):
+            if kw.get("resume"):
+                self.mod.kb._claim_resume_outdir(outdir, req, log=lambda *_: None)
             key = (outdir.parents[1].name, outdir.parent.name)
             submitted.append(key)
             if key not in solved:
                 raise self.mod.kb.KltError(f"batch_no_capacity job-{key[0]}-{key[1]}")
             return {"corners": [{"process": "tt", "temperature_c": 27, "supply_v": {"vin": 3.3},
-                                 "status": "pass", "measurements": []}]}
+                                 "status": "pass", "measurements": [
+                                     {"name": "t_v04_1", "value": 1e-4},
+                                     {"name": "t_v14_1", "value": 6e-4}]}]}
 
         def _git_show(cmd, **kw):
             return types.SimpleNamespace(returncode=0, stdout=b"* baseline dut\n")
 
         def _run_ab(job_factory, dut, baseline_ref, dest, repo, **kw):
-            kw["run_root"] = Path(tmp.name) / Path(dest).name
+            kw["run_root"] = root / Path(dest).name
             return real_run_ab(job_factory, dut, baseline_ref, dest, repo, log=lambda *_: None, **kw)
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        root = run_root or Path(tmp.name)
         self._run_ab, self._summarize = _run_ab, _git_show
         with mock.patch.object(self.mod.kb, "stage", _stage), \
                 mock.patch.object(self.mod.kb, "run", _klt), \
-                self.assertRaises(self.mod.kb.KltError):
+                (self.assertRaises(self.mod.kb.KltError) if fails else contextlib.nullcontext()):
             self._main(["--record-id", self.rid, "--part", "extra", "--baseline-ref", "origin/main",
                         *argv], lambda repo: None)
         return submitted
@@ -394,6 +401,50 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
     def test_a_local_refusal_does_not_go_on_to_the_baseline(self):
         submitted = self._fake_fleet(set(), ["--backend", "local"])
         self.assertEqual(submitted, [("extra-c1", "new")])
+
+    def test_a_partial_retry_never_pairs_a_row_of_the_previous_candidate(self):
+        pair = load_script("extra_pair", SIM_DIR / "soft-start" / "testbench" / "extra_pair.py")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dut = Path(tmp.name) / "candidate.spice"
+        argv = ["--backend", "batch", "--dut", str(dut)]
+
+        def _c3():
+            rows = pair.load(str(self._staged() / "summary.csv"))
+            points = pair.verdicts({k: r for k, r in rows.items() if r["cout"] == "4.7u"}, 1e-3)
+            return sorted(k[0] for k in rows if k[2] == "4.7u"), [p["verdict"] for p in points]
+
+        # A main-part row from an earlier invocation is not this run's to drop.
+        dut.write_text("* candidate A\n")
+        self._fake_fleet({("main", "new"), ("main", "baseline")}, [*argv, "--part", "main"], fails=False)
+        self._fake_fleet({("extra-c3", "new")}, argv)
+        self.assertEqual(_c3(), (["new"], ["unsolved"]))
+
+        dut.write_text("* candidate B\n")
+        self._fake_fleet({("extra-c3", "baseline")}, argv)
+        self.assertEqual(_c3(), (["baseline"], ["unsolved"]))
+        _, rows = self._summary_rows("summary.csv")
+        self.assertEqual(sorted(r["dut"] for r in rows if r["rload"] == "36" and r["cout"] == "1u"),
+                         ["baseline", "new"])
+
+        # Candidate B solves; the baseline comes back from its saved report.
+        submitted = self._fake_fleet({("extra-c3", "new")}, argv)
+        self.assertNotIn(("extra-c3", "baseline"), submitted)
+        self.assertEqual(_c3(), (["baseline", "new"], ["no worse"]))
+
+    def test_a_negative_capacity_wait_is_refused_before_the_checkpoint_is_touched(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self._fake_fleet(set(), ["--backend", "batch"], run_root=root)
+        marker = root / "extra-c1" / "new" / "out" / "run-identity.json"
+        self.assertTrue(marker.is_file())
+        before = marker.read_text()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            self._fake_fleet(set(), ["--backend", "batch", "--wait-for-capacity", "-1"],
+                             run_root=root, fails=False)
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(marker.read_text(), before)
 
     def test_split_part_shards_at_one_process_accumulate_into_summary_tt(self):
         # Both parts at a fixed --process resolve to one summary-<process>.csv;

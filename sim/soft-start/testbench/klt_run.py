@@ -53,7 +53,8 @@ sys.path.insert(0, str(REPO / "sim"))
 from harness import deck  # noqa: E402
 from harness import klt_batch as kb  # noqa: E402
 from harness import tb_adapter  # noqa: E402
-from harness.klt_ab import ABError, add_ab_args, run_ab, write_summary_csv  # noqa: E402
+from harness.klt_ab import (ABError, add_ab_args, discard_summary_rows, run_ab,  # noqa: E402
+                            write_summary_csv)
 
 MAIN = [("1u", "0.1", "36")]
 EXTRA = [("0.33u", "0.001", "36"), ("0.33u", "0.5", "36"), ("4.7u", "0.001", "36"),
@@ -127,6 +128,15 @@ def derive(v: dict, k: int) -> dict:
     return d
 
 
+def wait_seconds(text: str) -> int:
+    """``--wait-for-capacity``'s value; klt refuses a negative one, but only
+    after a resumed run has already dropped its retained shard map."""
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more seconds, got {value}")
+    return value
+
+
 def main(argv=None, *, preflight=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_ab_args(ap, REPO)
@@ -134,7 +144,7 @@ def main(argv=None, *, preflight=None) -> int:
     ap.add_argument("--process", default=None,
                     help="shard: run one process corner only (e.g. tt); output goes to <part>-<process>/ "
                          "so each batch job stays under the fleet's 3600 s whole-job ceiling")
-    ap.add_argument("--wait-for-capacity", type=int, default=kb.DEFAULT_CAPACITY_WAIT_S, metavar="SECONDS",
+    ap.add_argument("--wait-for-capacity", type=wait_seconds, default=kb.DEFAULT_CAPACITY_WAIT_S, metavar="SECONDS",
                     help="batch.capacity_wait_s of every request: how long klt re-launches a job the "
                          "fleet refuses for capacity (batch_no_capacity, batch_concurrency_cap) before "
                          "it fails (default: the dispatch-host rule's %(default)s s). The staged request "
@@ -187,6 +197,13 @@ def main(argv=None, *, preflight=None) -> int:
             res, failures = {}, {"new/baseline": exc}
         return sub, configs, res, failures
 
+    out = dest / (f"summary-{args.process}.csv" if args.process else "summary.csv")
+    # An earlier invocation's rows for these configurations may describe other
+    # inputs. Drop them all before submitting: run_ab hands back every saved
+    # result whose identity still matches (issue #796), so only those and
+    # this run's own results are merged in again.
+    discard_summary_rows(out, ("cout", "esr", "rload"), {c for _, configs, _ in requests for c in configs})
+
     # On the batch backend every request is in flight at once, so a fleet
     # whose launch is refused for capacity keeps each job retrying on its own
     # --wait-for-capacity budget from the start (issue #783); any other
@@ -217,7 +234,6 @@ def main(argv=None, *, preflight=None) -> int:
                                  **derive(v, k), "status": v.get("_status"),
                                  "diagnostics": v.get("_diagnostics")})
     keys = list(dict.fromkeys(k for r in rows for k in r))  # union: a point missing a crossing lacks derived keys
-    out = dest / (f"summary-{args.process}.csv" if args.process else "summary.csv")
     # Split-part/shard invocations accumulate into one staged record (#646):
     # merge with any summary a previous one wrote instead of clobbering it (#704).
     if rows:
