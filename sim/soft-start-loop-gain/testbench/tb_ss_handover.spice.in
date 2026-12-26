@@ -61,19 +61,7 @@
 *
 * Template: the at-sign-delimited placeholders are substituted by sweep.py.
 
-.include "@DESIGN_INCLUDE@"
-.lib "@MODEL_LIB@" @MOS_CORNER@
-.lib "@MODEL_LIB@" @RES_CORNER@
-.lib "@MODEL_LIB@" @BJT_CORNER@
-.lib "@MODEL_LIB@" @DIODE_CORNER@
-.lib "@MODEL_LIB@" @MOSCAP_CORNER@
-.lib "@MODEL_LIB@" @MIMCAP_CORNER@
-
-.temp @TEMP_C@
-
-* Per-finger model binning -- see tb_ss_loop_gain.spice.in's header and the
-* README's "Model binning" section. Without this the deck does not parse.
-.options wnflag=1
+@MODEL_PREAMBLE@
 
 .include "@LDO_NETLIST@"
 

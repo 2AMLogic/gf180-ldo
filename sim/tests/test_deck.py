@@ -9,6 +9,7 @@ required; the PDK is ``test_harness.fake_pdk``.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 import sys
@@ -16,6 +17,7 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
@@ -353,6 +355,62 @@ class DeckTemplateTests(unittest.TestCase):
             tmpl = Path(tmp) / "tb.spice.in"
             tmpl.write_text(".temp @TEMP_C@\n")
             self.assertEqual(deck.render_file(tmpl, {"TEMP_C": "125"}), ".temp 125\n")
+
+    def test_standalone_decks_preserve_their_title_and_active_statements(self):
+        # Captured from 6a4f17ba at TT, 27 C, 3.3 V. Keep the title separate
+        # because ngspice always consumes the first physical line as the title.
+        baselines = {
+            "loop-stability/testbench/tb_loop_stability.spice.in": (
+                "* loop-stability -- Tian dual-injection loop-gain testbench for ldo_core (issue #10)",
+                "d58c45b6d870b00101f931f2a0dbe223cb80836672354c01d3acf9b0ae22f8dc",
+            ),
+            "op-point-sanity/testbench/tb_op_point_sanity.spice.in": (
+                "* op-point-sanity -- DC operating-point sanity testbench for ldo_core (issue #8)",
+                "6a2ba69eebecbac18e9da86cb128be0ac4c5703f87d4ba7974e8043e41a9222d",
+            ),
+            "soft-start/testbench/tb_soft_start.spice.in": (
+                "* soft-start -- controlled output ramp at enable, for ldo_core with",
+                "c43cfa75c453fd8b11daee0ad5c73ce4a5174460bf389a6638127ee4f8ba1d81",
+            ),
+            "soft-start/testbench/tb_ss_ramp_ab.spice.in": (
+                "* soft-start -- the ideal-ramp A/B named by design/softstart_injection_compensation.md",
+                "e26e39784d6e92dbbec2c3f6c5582da55e8d0ce2bb81e30c7e580935ea187bc5",
+            ),
+            "soft-start-loop-gain/testbench/tb_ss_handover.spice.in": (
+                "* soft-start-loop-gain -- the DC hand-over transfer of the FB-injection",
+                "3c37eacd09a735b52bb0b50208a005f65b5d3e92b3d572d1a6384e2c55429a5b",
+            ),
+            "soft-start-loop-gain/testbench/tb_ss_loop_gain.spice.in": (
+                "* soft-start-loop-gain -- Tian dual-injection loop-gain testbench for the LDO",
+                "a012641cc1b76d024ff983cfbc6cabcda92fbbadfca8331210197757fff3e139",
+            ),
+        }
+        pdk = SimpleNamespace(design_include="/pdk/design.ngspice", model_lib="/pdk/sm141064.ngspice")
+        subs = {
+            **deck.pvt_subs(pdk, corners.CORNERS["tt"], 27, 3.3, "/dut/ldo_core.spice"),
+            "EN_V": "3.3", "COUT": "1u", "ESR_OHM": "0.1", "RLOAD_OHM": "36",
+            "DC_SEED": ".nodeset v(VOUT)=1.8\n.nodeset v(XDUT.FB)=1.2",
+            "AC_DEC": "400", "F_START": "1", "F_STOP": "1G", "ILOAD_LIST": "0 0.05",
+            "CEFF_LIST": "1e-6", "ESR_LIST": "0.1", "ILOAD": "0.05", "RLOAD": "36",
+            "PHASE": "ramp", "VARIANT": "device", "SSR_SOURCE": "Vssr SSRPIN 0 DC 0.05",
+            "SSR_ALTER": "alter Vssr = $ss", "SSR_LIST": "0.05 1.15",
+            "ARM": "internal", "SSR_DRIVE": "* internal SSR", "CORNER_ID": "tt_27c_3.30v",
+            "CORNER_NAME": "tt",
+        }
+        for path, (original_title, original_hash) in baselines.items():
+            with self.subTest(path=path):
+                template = SIM_DIR / path
+                self.assertEqual(template.read_text().splitlines().count("@MODEL_PREAMBLE@"), 1)
+                rendered = deck.render_file(template, subs)
+                self.assertFalse(deck.tokens(rendered))
+                title, *body = rendered.splitlines()
+                self.assertEqual(title, original_title)
+                active = [line for line in body if line.strip() and not line.lstrip().startswith("*")]
+                self.assertEqual(active.count(".options wnflag=1"), 1)
+                self.assertEqual(active[active.index(".options wnflag=1") + 1],
+                                 '.include "/dut/ldo_core.spice"')
+                statements = "\n".join(active) + "\n"
+                self.assertEqual(hashlib.sha256(statements.encode()).hexdigest(), original_hash)
 
     def test_pvt_subs_is_the_block_every_template_shares(self):
         class FakePdk:

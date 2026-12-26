@@ -34,10 +34,13 @@ FAILURES=0
 ok() { echo "ok - $1"; }
 not_ok() { echo "not ok - $1"; FAILURES=$((FAILURES + 1)); }
 
-# --- stub ngspice: ignore the deck, emit whatever $FAKE_NGSPICE_LOG holds --
+# --- stub ngspice: optionally capture the input deck, then emit the log --
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/ngspice" <<'STUB'
 #!/usr/bin/env bash
+if [[ -n ${FAKE_NGSPICE_DECK:-} ]]; then
+  cp "$2" "$FAKE_NGSPICE_DECK" || exit 1
+fi
 cat "$FAKE_NGSPICE_LOG"
 exit 0
 STUB
@@ -178,6 +181,37 @@ if [ "$xargs_rc" -ne 0 ] && grep -q "pseudo-transient" "$WORK/t5.err"; then
 else
   not_ok "T5: the gate fires across the real xargs/bash -c fan-out boundary (rc=$xargs_rc, stderr: $(cat "$WORK/t5.err"))"
 fi
+
+# Compare what ngspice receives from each standalone shell bench with the
+# Python renderer. Run in a fresh worker outside the checkout, as in a sweep.
+subs=(DESIGN_INCLUDE=/pdk/design.ngspice MODEL_LIB=/pdk/sm141064.ngspice
+      LDO_NETLIST=/dut/ldo_core.spice MOS_CORNER=typical RES_CORNER=res_typical
+      BJT_CORNER=bjt_typical DIODE_CORNER=diode_typical MOSCAP_CORNER=moscap_typical
+      MIMCAP_CORNER=mimcap_typical TEMP_C=27 VIN_V=3.3 EN_V=3.3
+      COUT=1u ESR_OHM=0.1 RLOAD_OHM=36)
+for bench in op-point-sanity soft-start; do
+  template="$REPO_ROOT/sim/$bench/testbench/tb_${bench//-/_}.spice.in"
+  captured="$WORK/$bench.captured"
+  if ! (cd "$WORK" && FAKE_NGSPICE_LOG="$WORK/clean.log" FAKE_NGSPICE_DECK="$captured" \
+      bash -c 'harness_run_point "$@"' _ "$template" "$bench" "$bench.spice" "$bench.log" "${subs[@]}"); then
+    not_ok "$bench shell render failed"
+    continue
+  fi
+  if ! PYTHONPATH="$REPO_ROOT/sim" python3 - "$template" "${subs[@]}" > "$WORK/expected.spice" <<'PYEOF'
+import sys
+from harness import deck
+
+subs = dict(pair.split("=", 1) for pair in sys.argv[2:])
+sys.stdout.write(deck.render_file(sys.argv[1], subs))
+PYEOF
+  then
+    not_ok "$bench Python render failed"
+  elif diff -u "$WORK/expected.spice" "$captured"; then
+    ok "$bench sends the same deck to ngspice as Python"
+  else
+    not_ok "$bench shell deck differs from Python"
+  fi
+done
 
 # --- harness_format_corner_id(): canonical temperature spelling (#888) -----
 # Equivalent spellings of one temperature must yield one corner_id, and an
