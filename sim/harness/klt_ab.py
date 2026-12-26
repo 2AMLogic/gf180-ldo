@@ -8,6 +8,9 @@ batch run puts both on the same fleet image -- the only comparison
 ``sim/README.md`` lets a record draw conclusions from); and collects each
 into ``dest/<tag>/`` (``new`` / ``baseline``) with a frozen copy of the
 netlist it measured, ``dut.spice``, beside its logs.
+
+One DUT's refused run does not cost the other what it collected: the failure
+is raised as :class:`ABError`, which carries both outcomes.
 """
 
 from __future__ import annotations
@@ -23,6 +26,19 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import klt_batch as kb
+
+
+class ABError(kb.KltError):
+    """At least one DUT variant's ``klt sim`` failed.
+
+    ``results`` is ``{tag: {corner_id: fields}}`` of the variants that solved,
+    ``failures`` is ``{tag: KltError}`` of those that did not.
+    """
+
+    def __init__(self, results: dict, failures: dict):
+        super().__init__("\n".join(f"{tag}: {exc}" for tag, exc in failures.items()))
+        self.results = results
+        self.failures = failures
 
 
 def add_ab_args(ap, repo: Path) -> None:
@@ -105,6 +121,69 @@ def write_summary_csv(rows: list[dict], path: Path, keys: list[str] | None = Non
     print(f"wrote {path}")
 
 
+def _duts(dut: Path, baseline_ref: str | None, base_dir: Path, repo: Path,
+          dut_rel: str) -> dict[str, Path]:
+    """``{tag: netlist}``; the baseline is written to ``base_dir`` from ``baseline_ref``."""
+    duts = {"new": Path(dut)}
+    if baseline_ref:
+        base = base_dir / "baseline-dut.spice"
+        base.write_bytes(subprocess.run(
+            ["git", "-C", str(repo), "show", f"{baseline_ref}:{dut_rel}"],
+            check=True, capture_output=True).stdout)
+        duts["baseline"] = base
+    return duts
+
+
+def _measured_inputs(staged: Path) -> tuple:
+    """What a staged directory's values depend on: deck, DUT and the request
+    less its ``corners`` (each row names its own point) and ``batch`` (where
+    and how patiently it ran)."""
+    request = json.loads((staged / "request.json").read_text())
+    for name in ("corners", "batch"):
+        request.pop(name, None)
+    return request, (staged / "body.spice").read_bytes(), (staged / "dut.spice").read_bytes()
+
+
+def stale_tags(job_factory, dut: Path, baseline_ref: str | None, dest: Path, repo: Path,
+               dut_rel: str = "design/netlist/ldo_core.spice") -> set[str]:
+    """The tags of :func:`run_ab`'s arguments whose saved result under ``dest``
+    was measured on other inputs than the ones they would stage now.
+
+    Stages into a tempdir and submits nothing. A tag with no saved result is
+    not stale; a damaged ``request.json`` is.
+    """
+    stale = set()
+    with tempfile.TemporaryDirectory(prefix="klt-ab-check-") as tmp:
+        tmp = Path(tmp)
+        for tag, path in _duts(dut, baseline_ref, tmp, repo, dut_rel).items():
+            current = kb.stage(job_factory(tag, path), tmp / tag).parent
+            try:
+                if _measured_inputs(dest / tag) != _measured_inputs(current):
+                    stale.add(tag)
+            except FileNotFoundError:
+                pass
+            except ValueError:
+                stale.add(tag)
+    return stale
+
+
+def discard_summary_rows(path: Path, key: tuple[str, ...], values: set[tuple]) -> None:
+    """Drop from ``path`` every row whose ``key`` columns are in ``values``.
+
+    A ``merge_key`` merge keeps any row a later run does not produce, so a
+    driver drops the rows of :func:`stale_tags` before it submits.
+    """
+    if not path.exists():
+        return
+    with open(path, newline="") as f:
+        reader = csv.DictReader(f)
+        fields = list(reader.fieldnames or [])
+        old = list(reader)
+    kept = [r for r in old if tuple(r.get(k) for k in key) not in values]
+    if len(kept) != len(old):
+        write_summary_csv(kept, path, fields)
+
+
 def _sha256(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
@@ -114,6 +193,10 @@ def run_ab(job_factory, dut: Path, baseline_ref: str | None, dest: Path, repo: P
            dut_rel: str = "design/netlist/ldo_core.spice",
            run_root: Path | None = None) -> dict[str, dict]:
     """Run each DUT variant's request; ``{tag: {corner_id: fields}}``.
+
+    A variant whose ``klt sim`` fails raises :class:`ABError` once the other
+    has been collected. On ``backend="local"`` the variants go one at a time
+    and the first failure stops the rest.
 
     ``run_root``: when set (a persistent, git-ignored path -- never under
     ``dest``, whose bytes the evidence store stages wholesale), the staged
@@ -126,13 +209,7 @@ def run_ab(job_factory, dut: Path, baseline_ref: str | None, dest: Path, repo: P
     re-run the same command and only what is still missing runs (issue #465).
     """
     dest.mkdir(parents=True, exist_ok=True)
-    duts = {"new": Path(dut)}
-    if baseline_ref:
-        base = dest / "baseline-dut.spice"
-        base.write_bytes(subprocess.run(
-            ["git", "-C", str(repo), "show", f"{baseline_ref}:{dut_rel}"],
-            check=True, capture_output=True).stdout)
-        duts["baseline"] = base
+    duts = _duts(dut, baseline_ref, dest, repo, dut_rel)
     with tempfile.TemporaryDirectory(prefix="klt-ab-") if run_root is None else contextlib.nullcontext(run_root) as tmp:
         tmp = Path(tmp)
         staged = {}
@@ -149,7 +226,10 @@ def run_ab(job_factory, dut: Path, baseline_ref: str | None, dest: Path, repo: P
             ident = sub / "identity.json"
             if run_root is not None and saved.is_file() \
                     and kb.identity_matches(ident, req):
-                return tag, kb.values(json.loads(saved.read_text()), job)
+                try:
+                    return tag, kb.values(json.loads(saved.read_text()), job)
+                except (ValueError, LookupError, TypeError, AttributeError) as exc:
+                    log(f"{tag}: unreadable {saved} ({type(exc).__name__}: {exc}); running it again")
             out = (tmp / tag / "out") if run_root is not None else (tmp / f"{tag}-out")
             report = kb.run(req, out, backend=backend, log=log,
                             resume=run_root is not None and backend == "batch")
@@ -166,11 +246,30 @@ def run_ab(job_factory, dut: Path, baseline_ref: str | None, dest: Path, repo: P
         def path_of(tag):
             return duts[tag]
 
+        results, failures = {}, {}
+
+        def attempt(tag):
+            try:
+                results[tag] = go(tag)[1]
+            except kb.KltError as exc:
+                failures[tag] = exc
+            except Exception as exc:  # e.g. a full disk: still this DUT's failure only
+                failures[tag] = kb.KltError(f"{type(exc).__name__}: {exc}")
+
         # Off-host: submit both jobs at once. Local (a single-point debug run):
         # one ngspice at a time, never a local fan-out.
-        workers = 1 if backend in ("local",) else len(staged)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = dict(pool.map(go, list(staged)))
+        if backend == "local":
+            for tag in staged:
+                attempt(tag)
+                if failures:
+                    break
+        else:
+            with ThreadPoolExecutor(max_workers=len(staged)) as pool:
+                list(pool.map(attempt, staged))
     if "baseline" in duts:
         duts["baseline"].unlink()
+    # Threads finish in any order; report in staging order.
+    results = {tag: results[tag] for tag in staged if tag in results}
+    if failures:
+        raise ABError(results, {tag: failures[tag] for tag in staged if tag in failures})
     return results

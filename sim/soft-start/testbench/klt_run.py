@@ -2,7 +2,8 @@
 """Soft-start transient matrix through ``klt sim`` (issue #320).
 
     python3 sim/soft-start/testbench/klt_run.py --record-id <id> \\
-        [--dut design/netlist/ldo_core.spice] [--baseline-ref origin/main] [--only tt,27,3.30]
+        [--dut design/netlist/ldo_core.spice] [--baseline-ref origin/main] [--only tt,27,3.30] \\
+        [--wait-for-capacity SECONDS]
 
 Requests per DUT, covering the same 163 points run.sh does:
 
@@ -13,7 +14,13 @@ Requests per DUT, covering the same 163 points run.sh does:
   ``extra-c<k>/``. Five instances in one 9 ms transient cannot fit the
   fleet's per-unit ceiling (one such unit measured 3127 s against a 3480 s
   ``timeout_s`` that is already the 1-unit maximum -- issue #738), so the
-  deck shape is one instance per request, not five in one transient.
+  deck shape is one instance per request, not five in one transient. With
+  ``--backend batch`` every request of the invocation is in flight at once,
+  and ``--wait-for-capacity`` (``batch.capacity_wait_s``, 600 s by default)
+  is how long each one keeps re-launching through a fleet capacity refusal.
+  A DUT's run that still fails is reported with its configuration, job id and
+  refusal trail once every solved run's rows are staged; re-running the same
+  command submits only what is missing.
 
 Measurement definitions are tb_soft_start.spice.in's own ``meas`` lines,
 moved to top-level ``.meas`` cards; ``slope_vpms`` is 1.0 V over
@@ -37,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -45,7 +53,8 @@ sys.path.insert(0, str(REPO / "sim"))
 from harness import deck  # noqa: E402
 from harness import klt_batch as kb  # noqa: E402
 from harness import tb_adapter  # noqa: E402
-from harness.klt_ab import add_ab_args, run_ab, write_summary_csv  # noqa: E402
+from harness.klt_ab import (ABError, add_ab_args, discard_summary_rows, run_ab,  # noqa: E402
+                            stale_tags, write_summary_csv)
 
 MAIN = [("1u", "0.1", "36")]
 EXTRA = [("0.33u", "0.001", "36"), ("0.33u", "0.5", "36"), ("4.7u", "0.001", "36"),
@@ -91,7 +100,7 @@ def measurements(n: int) -> list:
     return out
 
 
-def job(name, dut, configs, axes) -> kb.Job:
+def job(name, dut, configs, axes, wait_s: int = kb.DEFAULT_CAPACITY_WAIT_S) -> kb.Job:
     # stage_model_inputs: a record that claims the pinned open_pdks revision
     # (sim/harness/pdk.py) must show `worker_environment.pdk.models_staged:
     # true` (sim/README.md) -- the ship-this-host's-models route, not a trust
@@ -101,7 +110,7 @@ def job(name, dut, configs, axes) -> kb.Job:
     return kb.Job(name=name, body=body(configs), dut_netlist=dut,
                   analysis={"kind": "tran", "args": "1u 9m"},
                   measurements=measurements(len(configs)), timeout_s=3480,
-                  stage_model_inputs=True, **axes)
+                  stage_model_inputs=True, batch={"capacity_wait_s": wait_s}, **axes)
 
 
 def derive(v: dict, k: int) -> dict:
@@ -119,6 +128,15 @@ def derive(v: dict, k: int) -> dict:
     return d
 
 
+def wait_seconds(text: str) -> int:
+    """``--wait-for-capacity``'s value; klt refuses a negative one, but only
+    after a resumed run has already dropped its retained shard map."""
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more seconds, got {value}")
+    return value
+
+
 def main(argv=None, *, preflight=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_ab_args(ap, REPO)
@@ -126,6 +144,11 @@ def main(argv=None, *, preflight=None) -> int:
     ap.add_argument("--process", default=None,
                     help="shard: run one process corner only (e.g. tt); output goes to <part>-<process>/ "
                          "so each batch job stays under the fleet's 3600 s whole-job ceiling")
+    ap.add_argument("--wait-for-capacity", type=wait_seconds, default=kb.DEFAULT_CAPACITY_WAIT_S, metavar="SECONDS",
+                    help="batch.capacity_wait_s of every request: how long klt re-launches a job the "
+                         "fleet refuses for capacity (batch_no_capacity, batch_concurrency_cap) before "
+                         "it fails (default: the dispatch-host rule's %(default)s s). The staged request "
+                         "carries it, so a resumable re-run of the same record must repeat it")
     args = ap.parse_args(argv)
     dest, refused = tb_adapter.begin_run(REPO, "soft-start", args.record_id, args.only, preflight)
     if refused is not None:
@@ -156,16 +179,61 @@ def main(argv=None, *, preflight=None) -> int:
         else:
             requests.append((part, configs, axes))
 
-    rows = []
-    for part, configs, axes in requests:
+    def prepare(part, configs, axes):
         ax = kb.only_axes(args.only) or dict(axes)
         sub = part
         if args.process:
             ax["process"] = (args.process,)
             sub = f"{part}-{args.process}"
-        res = run_ab(lambda n, d, c=configs, a=ax: job(n, d, c, a), Path(args.dut), args.baseline_ref,
-                     dest / sub, REPO, backend=args.backend,
-                     run_root=REPO / "sim" / ".work" / "soft-start" / args.record_id / sub)
+        return sub, configs, lambda n, d: job(n, d, configs, ax, args.wait_for_capacity)
+
+    def submit(item):
+        sub, configs, factory = item
+        failures = {}
+        try:
+            res = run_ab(factory, Path(args.dut), args.baseline_ref, dest / sub, REPO, backend=args.backend,
+                         run_root=REPO / "sim" / ".work" / "soft-start" / args.record_id / sub)
+        except ABError as exc:
+            res, failures = exc.results, exc.failures
+        except kb.KltError as exc:
+            res, failures = {}, {"new/baseline": exc}
+        return sub, configs, res, failures
+
+    out = dest / (f"summary-{args.process}.csv" if args.process else "summary.csv")
+    requests = [prepare(*r) for r in requests]
+    # An earlier invocation's rows measured on other inputs must not survive
+    # into this one, whether or not their request solves or is even reached.
+    # Every request is staged and compared before the summary changes, so an
+    # invocation that cannot stage leaves it alone.
+    if out.exists():
+        stale = {(tag, *c) for sub, configs, factory in requests
+                 for tag in stale_tags(factory, Path(args.dut), args.baseline_ref, dest / sub, REPO)
+                 for c in configs}
+        discard_summary_rows(out, ("dut", "cout", "esr", "rload"), stale)
+
+    # On the batch backend every request is in flight at once, so a fleet
+    # whose launch is refused for capacity keeps each job retrying on its own
+    # --wait-for-capacity budget from the start (issue #783); any other
+    # backend, and an --only point, goes one request at a time and submits
+    # nothing after the first failure. Either way a failed run does not cost
+    # the solved ones what they collected: their rows are staged, every
+    # failure is reported with its job id and refusal trail, then the first
+    # is raised.
+    if args.backend == "batch" and not args.only:
+        with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+            collected = list(pool.map(submit, requests))
+    else:
+        collected = []
+        for item in requests:
+            collected.append(submit(item))
+            if collected[-1][3]:
+                break
+
+    rows, failed = [], []
+    for sub, configs, res, failures in collected:
+        for tag, exc in failures.items():
+            which = "; ".join(f"cout={c} esr={e} rload={r}" for c, e, r in configs)
+            failed.append((f"{sub} [{which}] {tag}", exc))
         for tag, vals in res.items():
             for cid, v in sorted(vals.items()):
                 for k, (cout, esr, rload) in enumerate(configs, 1):
@@ -173,10 +241,14 @@ def main(argv=None, *, preflight=None) -> int:
                                  **derive(v, k), "status": v.get("_status"),
                                  "diagnostics": v.get("_diagnostics")})
     keys = list(dict.fromkeys(k for r in rows for k in r))  # union: a point missing a crossing lacks derived keys
-    out = dest / (f"summary-{args.process}.csv" if args.process else "summary.csv")
     # Split-part/shard invocations accumulate into one staged record (#646):
     # merge with any summary a previous one wrote instead of clobbering it (#704).
-    write_summary_csv(rows, out, keys, merge_key=("dut", "corner", "cout", "esr", "rload"))
+    if rows:
+        write_summary_csv(rows, out, keys, merge_key=("dut", "corner", "cout", "esr", "rload"))
+    if failed:
+        for label, exc in failed:
+            print(f"{label}: {exc}", file=sys.stderr)
+        raise failed[0][1]
     shards = ""
     if remaining:
         shards = ("shards  : still to run for this record -- " + "; ".join(remaining)
