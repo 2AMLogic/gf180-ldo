@@ -299,18 +299,101 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
         _, rows = self._summary_rows("summary.csv")
         self.assertEqual([r["cout"] for r in rows], ["0.33u", "0.33u", "4.7u", "1u"],
                          "extra-c3's configuration is the row that is missing")
-        self.assertRegex(self.stderr.getvalue(), r"(?m)^extra-c3: klt sim failed .*batch_no_capacity",
+        self.assertRegex(self.stderr.getvalue(),
+                         r"(?m)^extra-c3 \[cout=4\.7u esr=0\.001 rload=36\] new/baseline: "
+                         r"klt sim failed .*batch_no_capacity",
                          "the refused request is reported, with its job, before the error is raised")
-        self.assertNotIn("extra-c1: klt sim failed", self.stderr.getvalue())
+        self.assertNotIn("extra-c1 [", self.stderr.getvalue())
 
     def test_one_at_a_time_a_refused_request_stops_the_run_with_nothing_staged(self):
         seen = self._refusing("extra-c1")
         with self.assertRaises(self.mod.kb.KltError):
             self._main(["--record-id", self.rid, "--part", "extra"], lambda repo: None)
         self.assertEqual(seen, ["extra-c1"], "the first refusal ends the invocation")
-        self.assertNotIn("extra-c1: klt sim failed", self.stderr.getvalue(),
-                         "one failure at a time raises, as before")
+        self.assertIn("extra-c1 [cout=0.33u", self.stderr.getvalue())
         self.assertFalse((self._staged() / "summary.csv").exists())
+
+    def test_a_delayed_refusal_still_ends_a_sequential_run(self):
+        # A one-worker pool had the next request queued before the caller
+        # woke up to the failure; no sequential mode may submit past it.
+        for argv in ([], ["--backend", "local"], ["--backend", "batch", "--only", "tt,27,3.30"]):
+            with self.subTest(argv=argv):
+                seen = []
+
+                def _record(job_factory, dut, baseline_ref, dest, repo, **kw):
+                    seen.append(Path(dest).name)
+                    time.sleep(0.05)
+                    raise self.mod.kb.KltError("batch_no_capacity")
+
+                self._run_ab = _record
+                with self.assertRaises(self.mod.kb.KltError):
+                    self._main(["--record-id", self.rid, "--part", "extra", *argv], lambda repo: None)
+                self.assertEqual(seen, ["extra-c1"])
+
+    def _fake_fleet(self, solved: set, argv: list) -> list:
+        """Drive the real ``run_ab`` with only ``klt`` faked: the ``(request,
+        dut)`` pairs in ``solved`` report one row, every other one is refused
+        with its own job id. Returns the pairs submitted."""
+        real_run_ab, submitted = self.mod.run_ab, []
+
+        def _stage(job, workdir):
+            workdir.mkdir(parents=True, exist_ok=True)
+            (workdir / "body.spice").write_text(job.body)
+            (workdir / "dut.spice").write_bytes(Path(job.dut_netlist).read_bytes())
+            (workdir / "request.json").write_text("{}\n")
+            return workdir / "request.json"
+
+        def _klt(req, outdir, **kw):
+            key = (outdir.parents[1].name, outdir.parent.name)
+            submitted.append(key)
+            if key not in solved:
+                raise self.mod.kb.KltError(f"batch_no_capacity job-{key[0]}-{key[1]}")
+            return {"corners": [{"process": "tt", "temperature_c": 27, "supply_v": {"vin": 3.3},
+                                 "status": "pass", "measurements": []}]}
+
+        def _git_show(cmd, **kw):
+            return types.SimpleNamespace(returncode=0, stdout=b"* baseline dut\n")
+
+        def _run_ab(job_factory, dut, baseline_ref, dest, repo, **kw):
+            kw["run_root"] = Path(tmp.name) / Path(dest).name
+            return real_run_ab(job_factory, dut, baseline_ref, dest, repo, log=lambda *_: None, **kw)
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self._run_ab, self._summarize = _run_ab, _git_show
+        with mock.patch.object(self.mod.kb, "stage", _stage), \
+                mock.patch.object(self.mod.kb, "run", _klt), \
+                self.assertRaises(self.mod.kb.KltError):
+            self._main(["--record-id", self.rid, "--part", "extra", "--baseline-ref", "origin/main",
+                        *argv], lambda repo: None)
+        return submitted
+
+    def test_a_refused_dut_keeps_the_other_duts_rows_and_every_refusal_is_reported(self):
+        # extra-c2 and extra-c3 are mixed pairs, the other three doubly refused.
+        solved = {("extra-c2", "baseline"), ("extra-c3", "new")}
+        submitted = self._fake_fleet(solved, ["--backend", "batch"])
+        self.assertEqual(len(submitted), 10)
+        _, rows = self._summary_rows("summary.csv")
+        self.assertEqual([(r["dut"], r["cout"], r["esr"]) for r in rows],
+                         [("baseline", "0.33u", "0.5"), ("new", "4.7u", "0.001")])
+        err = self.stderr.getvalue()
+        for k in range(1, 6):
+            for tag in ("new", "baseline"):
+                line = rf"(?m)^extra-c{k} \[cout=\S+ esr=\S+ rload=\S+\] {tag}: batch_no_capacity job-extra-c{k}-{tag}$"
+                if (f"extra-c{k}", tag) in solved:
+                    self.assertNotRegex(err, line)
+                else:
+                    self.assertRegex(err, line)
+
+    def test_a_sequential_mixed_pair_stages_the_solved_dut_and_stops(self):
+        submitted = self._fake_fleet({("extra-c1", "baseline")}, [])
+        self.assertEqual(sorted(submitted), [("extra-c1", "baseline"), ("extra-c1", "new")])
+        _, rows = self._summary_rows("summary.csv")
+        self.assertEqual([r["dut"] for r in rows], ["baseline"])
+
+    def test_a_local_refusal_does_not_go_on_to_the_baseline(self):
+        submitted = self._fake_fleet(set(), ["--backend", "local"])
+        self.assertEqual(submitted, [("extra-c1", "new")])
 
     def test_split_part_shards_at_one_process_accumulate_into_summary_tt(self):
         # Both parts at a fixed --process resolve to one summary-<process>.csv;

@@ -18,9 +18,9 @@ Requests per DUT, covering the same 163 points run.sh does:
   ``--backend batch`` every request of the invocation is in flight at once,
   and ``--wait-for-capacity`` (``batch.capacity_wait_s``, 600 s by default)
   is how long each one keeps re-launching through a fleet capacity refusal.
-  A request that still fails is reported with its job id and refusal trail
-  once the solved requests' rows are staged; re-running the same command
-  submits only what is missing.
+  A DUT's run that still fails is reported with its configuration, job id and
+  refusal trail once every solved run's rows are staged; re-running the same
+  command submits only what is missing.
 
 Measurement definitions are tb_soft_start.spice.in's own ``meas`` lines,
 moved to top-level ``.meas`` cards; ``slope_vpms`` is 1.0 V over
@@ -53,7 +53,7 @@ sys.path.insert(0, str(REPO / "sim"))
 from harness import deck  # noqa: E402
 from harness import klt_batch as kb  # noqa: E402
 from harness import tb_adapter  # noqa: E402
-from harness.klt_ab import add_ab_args, run_ab, write_summary_csv  # noqa: E402
+from harness.klt_ab import ABError, add_ab_args, run_ab, write_summary_csv  # noqa: E402
 
 MAIN = [("1u", "0.1", "36")]
 EXTRA = [("0.33u", "0.001", "36"), ("0.33u", "0.5", "36"), ("4.7u", "0.001", "36"),
@@ -169,40 +169,47 @@ def main(argv=None, *, preflight=None) -> int:
         else:
             requests.append((part, configs, axes))
 
-    def submit(item, hold: bool):
+    def submit(item):
         part, configs, axes = item
         ax = kb.only_axes(args.only) or dict(axes)
         sub = part
         if args.process:
             ax["process"] = (args.process,)
             sub = f"{part}-{args.process}"
+        failures = {}
         try:
             res = run_ab(lambda n, d, c=configs, a=ax: job(n, d, c, a, args.wait_for_capacity), Path(args.dut),
                          args.baseline_ref, dest / sub, REPO, backend=args.backend,
                          run_root=REPO / "sim" / ".work" / "soft-start" / args.record_id / sub)
+        except ABError as exc:
+            res, failures = exc.results, exc.failures
         except kb.KltError as exc:
-            if not hold:
-                raise
-            res = exc
-        return sub, configs, res
+            res, failures = {}, {"new/baseline": exc}
+        return sub, configs, res, failures
 
     # On the batch backend every request is in flight at once, so a fleet
     # whose launch is refused for capacity keeps each job retrying on its own
     # --wait-for-capacity budget from the start (issue #783); any other
-    # backend, and an --only point, goes one request at a time and stops at
-    # its first failure. In flight together, a request that fails does not
-    # cost the others what they collected: every failure is reported once
-    # the solved requests' rows are staged, with its job id and refusal
-    # trail, then the first is raised.
-    parallel = args.backend == "batch" and not args.only
-    with ThreadPoolExecutor(max_workers=len(requests) if parallel else 1) as pool:
-        collected = list(pool.map(lambda item: submit(item, parallel), requests))
+    # backend, and an --only point, goes one request at a time and submits
+    # nothing after the first failure. Either way a failed run does not cost
+    # the solved ones what they collected: their rows are staged, every
+    # failure is reported with its job id and refusal trail, then the first
+    # is raised.
+    if args.backend == "batch" and not args.only:
+        with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+            collected = list(pool.map(submit, requests))
+    else:
+        collected = []
+        for item in requests:
+            collected.append(submit(item))
+            if collected[-1][3]:
+                break
 
-    rows = []
-    failed = [(sub, res) for sub, _, res in collected if isinstance(res, kb.KltError)]
-    for _, configs, res in collected:
-        if isinstance(res, kb.KltError):
-            continue
+    rows, failed = [], []
+    for sub, configs, res, failures in collected:
+        for tag, exc in failures.items():
+            which = "; ".join(f"cout={c} esr={e} rload={r}" for c, e, r in configs)
+            failed.append((f"{sub} [{which}] {tag}", exc))
         for tag, vals in res.items():
             for cid, v in sorted(vals.items()):
                 for k, (cout, esr, rload) in enumerate(configs, 1):
@@ -216,8 +223,8 @@ def main(argv=None, *, preflight=None) -> int:
     if rows:
         write_summary_csv(rows, out, keys, merge_key=("dut", "corner", "cout", "esr", "rload"))
     if failed:
-        for sub, exc in failed:
-            print(f"{sub}: {exc}", file=sys.stderr)
+        for label, exc in failed:
+            print(f"{label}: {exc}", file=sys.stderr)
         raise failed[0][1]
     shards = ""
     if remaining:

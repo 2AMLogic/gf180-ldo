@@ -8,6 +8,9 @@ batch run puts both on the same fleet image -- the only comparison
 ``sim/README.md`` lets a record draw conclusions from); and collects each
 into ``dest/<tag>/`` (``new`` / ``baseline``) with a frozen copy of the
 netlist it measured, ``dut.spice``, beside its logs.
+
+One DUT's refused run does not cost the other what it collected: the failure
+is raised as :class:`ABError`, which carries both outcomes.
 """
 
 from __future__ import annotations
@@ -23,6 +26,19 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import klt_batch as kb
+
+
+class ABError(kb.KltError):
+    """At least one DUT variant's ``klt sim`` failed.
+
+    ``results`` is ``{tag: {corner_id: fields}}`` of the variants that solved,
+    ``failures`` is ``{tag: KltError}`` of those that did not.
+    """
+
+    def __init__(self, results: dict, failures: dict):
+        super().__init__("\n".join(f"{tag}: {exc}" for tag, exc in failures.items()))
+        self.results = results
+        self.failures = failures
 
 
 def add_ab_args(ap, repo: Path) -> None:
@@ -115,6 +131,10 @@ def run_ab(job_factory, dut: Path, baseline_ref: str | None, dest: Path, repo: P
            run_root: Path | None = None) -> dict[str, dict]:
     """Run each DUT variant's request; ``{tag: {corner_id: fields}}``.
 
+    A variant whose ``klt sim`` fails raises :class:`ABError` once the other
+    has been collected. On ``backend="local"`` the variants go one at a time
+    and the first failure stops the rest.
+
     ``run_root``: when set (a persistent, git-ignored path -- never under
     ``dest``, whose bytes the evidence store stages wholesale), the staged
     request and the ``klt sim`` run dir live there instead of a session-local
@@ -166,11 +186,28 @@ def run_ab(job_factory, dut: Path, baseline_ref: str | None, dest: Path, repo: P
         def path_of(tag):
             return duts[tag]
 
+        results, failures = {}, {}
+
+        def attempt(tag):
+            try:
+                results[tag] = go(tag)[1]
+            except kb.KltError as exc:
+                failures[tag] = exc
+
         # Off-host: submit both jobs at once. Local (a single-point debug run):
         # one ngspice at a time, never a local fan-out.
-        workers = 1 if backend in ("local",) else len(staged)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = dict(pool.map(go, list(staged)))
+        if backend == "local":
+            for tag in staged:
+                attempt(tag)
+                if failures:
+                    break
+        else:
+            with ThreadPoolExecutor(max_workers=len(staged)) as pool:
+                list(pool.map(attempt, staged))
     if "baseline" in duts:
         duts["baseline"].unlink()
+    # Threads finish in any order; report in staging order.
+    results = {tag: results[tag] for tag in staged if tag in results}
+    if failures:
+        raise ABError(results, {tag: failures[tag] for tag in staged if tag in failures})
     return results
