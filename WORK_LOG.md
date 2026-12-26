@@ -9,6 +9,19 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-26
+
+- **PR #1068**: chore(loom): resync installed Loom to v0.20.186
+- **PR #1066**: sim(soft-start): submit every extra request at once and add --wait-for-capacity
+
+### 2026-12-25
+
+- **PR #1065**: harness: per-point .nodeset seed; record the ss / -40 C / 2.97 V Iq pair; DR-0037 update (defer)
+- **PR #1064**: chore(loom): resync installed Loom to v0.20.184
+- **PR #795**: docs: submit the VREF servo evidence for ratification review
+- **PR #1062**: spec: retire the schema_version 1 lock migration path
+- **Issue #1057** (closed): Remove the completed schema_version 1 lock migration path from spec/check_spec_table.py
+
 ### 2026-12-24
 
 - **PR #1059**: chore(loom): resync installed Loom to v0.20.176
@@ -520,8 +533,4 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 - **PR #527**: chore(signoff): pin klayout-tools to PyPI 0.8.0 and regenerate T1 record
 - **Issue #526** (closed): Bump klayout-tools pin dc136150a49e → 0.8.0
-
-### 2026-10-25
-
-- **PR #520**: sim: parameterise load-transient output network, add --param override and recovery measures
 
