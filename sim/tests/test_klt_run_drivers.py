@@ -299,12 +299,17 @@ class SoftStartDriver(_DriverCase, unittest.TestCase):
         _, rows = self._summary_rows("summary.csv")
         self.assertEqual([r["cout"] for r in rows], ["0.33u", "0.33u", "4.7u", "1u"],
                          "extra-c3's configuration is the row that is missing")
+        self.assertRegex(self.stderr.getvalue(), r"(?m)^extra-c3: klt sim failed .*batch_no_capacity",
+                         "the refused request is reported, with its job, before the error is raised")
+        self.assertNotIn("extra-c1: klt sim failed", self.stderr.getvalue())
 
     def test_one_at_a_time_a_refused_request_stops_the_run_with_nothing_staged(self):
         seen = self._refusing("extra-c1")
         with self.assertRaises(self.mod.kb.KltError):
             self._main(["--record-id", self.rid, "--part", "extra"], lambda repo: None)
         self.assertEqual(seen, ["extra-c1"], "the first refusal ends the invocation")
+        self.assertNotIn("extra-c1: klt sim failed", self.stderr.getvalue(),
+                         "one failure at a time raises, as before")
         self.assertFalse((self._staged() / "summary.csv").exists())
 
     def test_split_part_shards_at_one_process_accumulate_into_summary_tt(self):

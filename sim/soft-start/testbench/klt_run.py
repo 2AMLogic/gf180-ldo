@@ -18,6 +18,9 @@ Requests per DUT, covering the same 163 points run.sh does:
   ``--backend batch`` every request of the invocation is in flight at once,
   and ``--wait-for-capacity`` (``batch.capacity_wait_s``, 600 s by default)
   is how long each one keeps re-launching through a fleet capacity refusal.
+  A request that still fails is reported with its job id and refusal trail
+  once the solved requests' rows are staged; re-running the same command
+  submits only what is missing.
 
 Measurement definitions are tb_soft_start.spice.in's own ``meas`` lines,
 moved to top-level ``.meas`` cards; ``slope_vpms`` is 1.0 V over
@@ -166,38 +169,38 @@ def main(argv=None, *, preflight=None) -> int:
         else:
             requests.append((part, configs, axes))
 
-    def submit(item):
+    def submit(item, hold: bool):
         part, configs, axes = item
         ax = kb.only_axes(args.only) or dict(axes)
         sub = part
         if args.process:
             ax["process"] = (args.process,)
             sub = f"{part}-{args.process}"
-        res = run_ab(lambda n, d, c=configs, a=ax: job(n, d, c, a, args.wait_for_capacity), Path(args.dut),
-                     args.baseline_ref, dest / sub, REPO, backend=args.backend,
-                     run_root=REPO / "sim" / ".work" / "soft-start" / args.record_id / sub)
-        return configs, res
-
-    def held(item):
         try:
-            return submit(item)
+            res = run_ab(lambda n, d, c=configs, a=ax: job(n, d, c, a, args.wait_for_capacity), Path(args.dut),
+                         args.baseline_ref, dest / sub, REPO, backend=args.backend,
+                         run_root=REPO / "sim" / ".work" / "soft-start" / args.record_id / sub)
         except kb.KltError as exc:
-            return item[1], exc
+            if not hold:
+                raise
+            res = exc
+        return sub, configs, res
 
     # On the batch backend every request is in flight at once, so a fleet
     # whose launch is refused for capacity keeps each job retrying on its own
     # --wait-for-capacity budget from the start (issue #783); any other
     # backend, and an --only point, goes one request at a time and stops at
     # its first failure. In flight together, a request that fails does not
-    # cost the others what they collected: its error is held back until
-    # their rows are staged, then raised.
+    # cost the others what they collected: every failure is reported once
+    # the solved requests' rows are staged, with its job id and refusal
+    # trail, then the first is raised.
     parallel = args.backend == "batch" and not args.only
     with ThreadPoolExecutor(max_workers=len(requests) if parallel else 1) as pool:
-        collected = list(pool.map(held if parallel else submit, requests))
+        collected = list(pool.map(lambda item: submit(item, parallel), requests))
 
     rows = []
-    failed = [r for _, r in collected if isinstance(r, kb.KltError)]
-    for configs, res in collected:
+    failed = [(sub, res) for sub, _, res in collected if isinstance(res, kb.KltError)]
+    for _, configs, res in collected:
         if isinstance(res, kb.KltError):
             continue
         for tag, vals in res.items():
@@ -213,7 +216,9 @@ def main(argv=None, *, preflight=None) -> int:
     if rows:
         write_summary_csv(rows, out, keys, merge_key=("dut", "corner", "cout", "esr", "rload"))
     if failed:
-        raise failed[0]
+        for sub, exc in failed:
+            print(f"{sub}: {exc}", file=sys.stderr)
+        raise failed[0][1]
     shards = ""
     if remaining:
         shards = ("shards  : still to run for this record -- " + "; ".join(remaining)
