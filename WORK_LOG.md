@@ -9,7 +9,14 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-27
+
+- **PR #1072**: chore(loom): resync installed Loom to v0.20.192
+- **PR #1071**: Bump Repo Skills 0.29.29 -> 0.31.2
+
 ### 2026-12-26
+
+- **PR #1070**: chore(loom): resync installed Loom to v0.20.187
 
 - **PR #1068**: chore(loom): resync installed Loom to v0.20.186
 - **PR #1066**: sim(soft-start): submit every extra request at once and add --wait-for-capacity
