@@ -1,7 +1,7 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-27T21:53:10Z (snapshot; compare against live labels)_
+_Generated: 2026-12-27T22:03:26Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -20,13 +20,13 @@ _None._
 
 - **#312**: error_amp mixes ppolyf_u_1k and ppolyf_u_3k, which gf180mcu cannot build on one die — DR-0033 needs amending (blocks #284)
 - **#320**: ldo_ilimit's Fbias / ldo_softstart's Fss_ramp: replace the idealized VREF-derived bias-current mirror with a real device (blocks #290, #291) *(held)*
-- **#783**: DR-0037 bias servo: record the paired soft-start ramp at 100 extra-capacitor points
+- **#783**: DR-0037 bias servo: record the paired soft-start ramp at 100 extra-capacitor points *(held)*
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
+
 _None._
-- **#783**: DR-0037 bias servo: record the paired soft-start ramp at 100 extra-capacitor points
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -50,7 +50,7 @@ _None._
 
 ## Approved (Awaiting Merge)
 
-PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
+PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
 _None._
 
@@ -77,7 +77,7 @@ Issues carrying `loom:curated`.
 ## Proposed (Architect / Hermit)
 
 - **#170**: [Epic #542] 3A — gf180-ldo maturation + Challenge #5 brief *(architect)* *(held)*
-- **#1067**: Reuse the netlists produced by LVS negative-control preflight *(hermit)*
+- **#1067**: Reuse the netlists produced by LVS negative-control preflight *(hermit)* *(held)*
 
 ## Epics
 
