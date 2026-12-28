@@ -2,28 +2,28 @@
   "schema_version": 2,
   "status": "pass",
   "layout": {
-    "path": "layout/.work/pex-786/pass_array.gds",
-    "scope": "repo"
+    "path": null,
+    "scope": "external"
   },
   "netlist": {
-    "path": "layout/.work/pex-786/pass_array.pex.spice",
-    "scope": "repo"
+    "path": null,
+    "scope": "external"
   },
   "reference_netlist": {
     "path": "sim/pass-array-pex/testbench/pass_array_dut.spice",
     "scope": "repo"
   },
-  "reference_netlist_sha256": "sha256:e345dbd617cf4087d95c4492301badf29f23b7871887b49c9762703e27cc998b",
+  "reference_netlist_sha256": "sha256:2aa8d2bd3ee13f2bbdd924b59055cb16019fab2c4cd046ddb29c17328e380c73",
   "extraction": {
     "deck": "gf180mcu",
     "netlist_adaptation": null,
     "device_count": 41,
     "net_count": 4,
-    "netlist_sha256": "683b4840a1bf5b4d7bdc18329fa9809a37b85a7db4a1cb4b192756d12fbe5060",
+    "netlist_sha256": "4a1fb19a1a40382af09f9c3fd4bcea119b621911ff1e9b6a4222931794a5c218",
     "model": {
       "capacitance": "net-to-ground for every net's own (non-coupled) area/perimeter, plus net-to-net for the vertical-overlap coupling `coupling` describes below -- a coupled net pair gets a direct capacitor between their two hub nodes, not just capacitors to the deck's ground/substrate net",
       "coupling": "vertical overlap (crossover) unconditionally -- where one net's conductor on an adjacent metal level sits directly over another *distinct* net's conductor, that overlap area is charged between the two nets instead of to ground (issue #760) -- plus lateral (same-layer, sidewall) coupling, but only for a net pair naming one of the caller's declared `--critical-net` nets (issue #976): facing-edge length within that layer's own minimum-spacing lookback is charged between the two nets, *additively* (not deducted from either net's substrate fringe term, unlike the vertical case -- a known simplification). Any same-layer pair with neither side named `--critical-net`, and fringe shielding in general, are still not modelled",
-      "resistance": "single lumped series resistance per net, distributed as a star across that net's device terminals (issue #592) -- not a per-segment, distributed RC ladder, *unless* `--distributed-rc` names this net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's terminals are ordered along their approximate physical spread and its total R/C is broken into a chain of per-segment resistors (segment length proportional to inter-terminal distance) with a ground capacitor at each terminal node (proportional to its adjacent segment length/2), instead of one star hub -- still an approximation (terminal position is a device-placement proxy, not true per-segment routing geometry), but a strictly finer-grained one than the single-hub star",
+      "resistance": "single lumped series resistance per net, counted from the sheet resistance of the net's conductor fragments (poly and the metal stack) only -- contact and via (cut) resistance is not part of the written star or ladder, although a terminal's own contact or via stack sits in series with its leg: each net's `cut_landings[]` lists the landings left out with the deck's per-cut ohms (`null` where it curates none), `unlisted_cut_count` counts the net's other cuts, and `--resistance-graph` prices the landings between conductor roles it models into its terminal-pair matrix (issue #10571). The total is distributed as a star across that net's device terminals (issue #592) -- not a per-segment, distributed RC ladder, *unless* `--distributed-rc` names this net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's terminals are ordered along their approximate physical spread and its total R/C is broken into a chain of per-segment resistors (segment length proportional to inter-terminal distance) with a ground capacitor at each terminal node (proportional to its adjacent segment length/2), instead of one star hub -- still an approximation (terminal position is a device-placement proxy, not true per-segment routing geometry), but a strictly finer-grained one than the single-hub star",
       "frequency": "quasi-static -- one frequency-independent R and C per net; no skin effect, no distributed transmission-line behavior"
     },
     "critical_nets": [],
@@ -50,7 +50,12 @@
       "cap_pmos_06v0_b",
       "resistor",
       "diode_nd2ps_06v0",
-      "diode_pd2nw_06v0"
+      "diode_pd2nw_06v0",
+      "diode_nd2ps_03v3",
+      "diode_pd2nw_03v3",
+      "sc_diode",
+      "inductor",
+      "inductor3"
     ],
     "unsupported_devices": [],
     "rename_declared_pins": false,
@@ -62,6 +67,18 @@
         "scope": "external"
       },
       "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+    },
+    "substrate_dc_tie": {
+      "resistance_ohm": 1000000000000.0,
+      "mode": "shunt",
+      "nets": [
+        {
+          "net": "vsubs",
+          "device": "Rvsubs_dctie"
+        }
+      ],
+      "node_scope": "global",
+      "reference_node": "0"
     },
     "parasitic_integrity": {
       "short_threshold_ohm": 1.0,
@@ -78,6 +95,7 @@
       "suspicious_resistors": 0,
       "short_candidates": 0,
       "capacitance_mismatches": 0,
+      "poly_dominant_nets": 0,
       "nets": [
         {
           "net": "ISNS",
@@ -125,6 +143,20 @@
                 "absolute_ff": 1e-06,
                 "relative": 1e-09
               }
+            },
+            "poly_dominance": {
+              "status": "pass",
+              "cause": null,
+              "poly_resistance_ohm": 0.0,
+              "metal_resistance_ohm": 43.3441,
+              "poly_dead_end_ohm": null,
+              "gate_terminal_count": 0,
+              "non_gate_terminal_count": 1,
+              "non_gate_terminals": [
+                "$21.D"
+              ],
+              "details_truncated": false,
+              "reason": null
             }
           }
         },
@@ -174,6 +206,18 @@
                 "absolute_ff": 1e-06,
                 "relative": 1e-09
               }
+            },
+            "poly_dominance": {
+              "status": "not_applicable",
+              "cause": null,
+              "poly_resistance_ohm": 1418.7049,
+              "metal_resistance_ohm": 0.0,
+              "poly_dead_end_ohm": null,
+              "gate_terminal_count": 41,
+              "non_gate_terminal_count": 0,
+              "non_gate_terminals": [],
+              "details_truncated": false,
+              "reason": "no non-gate leg: every leg is a MOS gate, so the poly term is each leg's own lead resistance"
             }
           }
         },
@@ -223,6 +267,39 @@
                 "absolute_ff": 1e-06,
                 "relative": 1e-09
               }
+            },
+            "poly_dominance": {
+              "status": "pass",
+              "cause": null,
+              "poly_resistance_ohm": 0.0,
+              "metal_resistance_ohm": 768.6427,
+              "poly_dead_end_ohm": null,
+              "gate_terminal_count": 0,
+              "non_gate_terminal_count": 82,
+              "non_gate_terminals": [
+                "$1.S",
+                "$1.B",
+                "$2.B",
+                "$20.D",
+                "$20.B",
+                "$21.S",
+                "$21.B",
+                "$41.B",
+                "$41.D",
+                "$19.B",
+                "$17.B",
+                "$16.B",
+                "$15.B",
+                "$14.B",
+                "$13.B",
+                "$12.B",
+                "$11.B",
+                "$10.B",
+                "$9.B",
+                "$8.B"
+              ],
+              "details_truncated": true,
+              "reason": null
             }
           }
         },
@@ -272,18 +349,53 @@
                 "absolute_ff": 1e-06,
                 "relative": 1e-09
               }
+            },
+            "poly_dominance": {
+              "status": "pass",
+              "cause": null,
+              "poly_resistance_ohm": 0.0,
+              "metal_resistance_ohm": 626.2161,
+              "poly_dead_end_ohm": null,
+              "gate_terminal_count": 0,
+              "non_gate_terminal_count": 40,
+              "non_gate_terminals": [
+                "$41.S",
+                "$19.D",
+                "$20.S",
+                "$17.D",
+                "$15.D",
+                "$13.D",
+                "$11.D",
+                "$9.D",
+                "$7.D",
+                "$5.D",
+                "$3.D",
+                "$38.D",
+                "$36.D",
+                "$34.D",
+                "$32.D",
+                "$30.D",
+                "$28.D",
+                "$26.D",
+                "$24.D",
+                "$40.D"
+              ],
+              "details_truncated": true,
+              "reason": null
             }
           }
         }
       ]
     }
   },
+  "tops": null,
   "body_bias": {
     "status": "biased",
     "unbiased_device_count": 0,
     "unbiased_nets": [],
     "unbiased_pmos_body_nets": []
   },
+  "digital_in_place": null,
   "measurement": {
     "mode": "testbench",
     "command": null,
@@ -306,7 +418,7 @@
         "path": "sim/pass-array-pex/testbench/pass_array_dut.spice",
         "scope": "repo"
       },
-      "schematic_netlist_sha256": "sha256:e345dbd617cf4087d95c4492301badf29f23b7871887b49c9762703e27cc998b",
+      "schematic_netlist_sha256": "sha256:2aa8d2bd3ee13f2bbdd924b59055cb16019fab2c4cd046ddb29c17328e380c73",
       "corner_count": 15,
       "measurement_names": [
         "vds_mv",
@@ -322,28 +434,37 @@
             "engine_version": "47",
             "ngspice_binary": "/usr/local/bin/ngspice",
             "engine_host": "worker",
-            "client_ngspice_binary": "ngspice (client-resolved binary; host path elided in the committed copy)",
             "remote": {
               "provider": "aws-batch-fleet",
-              "job_id": "klt-sim-1dc4957e998b",
+              "job_id": "klt-sim-ba5c6048c1b2",
+              "capacity": "spot",
+              "image_profile": "sim",
               "region": "us-east-1",
-              "instance_id": "i-03cd529aeaea166a3",
-              "instance_type": "m7i.4xlarge",
-              "availability_zone": "us-east-1f",
-              "ami_id": "ami-09c14f55df4958cbd",
+              "instance_type": "m6i.4xlarge",
               "lifecycle": "spot",
               "spot": true,
               "state": "done",
               "exit_code": "0",
               "concurrency": "1",
               "physical_cores": "8",
-              "elapsed_seconds": 44,
-              "client_submitted_at": "2026-11-20T19:01:07.957592Z",
-              "client_launched_at": "2026-11-20T19:01:47.295892Z",
-              "client_status_terminal_at": "2026-11-20T19:02:51.922012Z",
-              "client_collected_at": "2026-11-20T19:02:53.339287Z",
-              "runner_klt_version": "0.9.0",
-              "client_klt_version": "0.9.3.dev2553+g7038d71d93ff",
+              "elapsed_seconds": 11,
+              "client_submitted_at": null,
+              "client_launched_at": null,
+              "client_status_terminal_at": "2026-12-28T03:43:36.410010Z",
+              "client_collected_at": "2026-12-28T03:43:37.611901Z",
+              "requested_max_workers": null,
+              "worker_max_workers": 8,
+              "runner_netlist_closure": [
+                {
+                  "sha256": "ef6e8680b12b05bbabe29a540adc1cf73805de35df04025b7a2ac1cf6d7dc0c3"
+                },
+                {
+                  "sha256": "2aa8d2bd3ee13f2bbdd924b59055cb16019fab2c4cd046ddb29c17328e380c73"
+                }
+              ],
+              "netlist_closure_verified_by": "worker",
+              "runner_klt_version": "0.10.0",
+              "client_klt_version": "0.10.15.dev36+gd15afcccff04",
               "runner_compatibility": "match",
               "runner_request_features": {
                 "required": [
@@ -359,8 +480,9 @@
                   "requested_binary": "ngspice",
                   "binary_source": "PATH",
                   "selected_path": "/usr/local/bin/ngspice",
-                  "version_banner": "******\n** ngspice-47 : Circuit level simulation program\n** Compiled with KLU Direct Linear Solver\n** The U. C. Berkeley CAD Group\n** Copyright 1985-1994, Regents of the University of California.\n** Copyright 2001-2026, The ngspice team.\n** Please get your ngspice manual from https://ngspice.sourceforge.io/docs.html\n** Please file your bug-reports at http://ngspice.sourceforge.net/bugrep.html\n** Creation Date: Fri Nov 13 23:19:32 UTC 2026\n******\n",
-                  "version_probe": "ok"
+                  "version_banner": "******\n** ngspice-47 : Circuit level simulation program\n** Compiled with KLU Direct Linear Solver\n** The U. C. Berkeley CAD Group\n** Copyright 1985-1994, Regents of the University of California.\n** Copyright 2001-2026, The ngspice team.\n** Please get your ngspice manual from https://ngspice.sourceforge.io/docs.html\n** Please file your bug-reports at http://ngspice.sourceforge.net/bugrep.html\n** Creation Date: Mon Dec  7 11:16:27 UTC 2026\n******\n",
+                  "version_probe": "ok",
+                  "binary_sha256": "b53a1e335ff21d2f323fcc433dc74e6d3f28f8e1004ed3525c8511c3cf784c9e"
                 },
                 "pdk": {
                   "variant": "gf180mcuD",
@@ -369,9 +491,11 @@
                   "stamp_sha256": "4ca10280ae9f293aa1ff69f0060a52e0026929111bda881503717469b429ce67",
                   "stamp_text": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
                   "models_staged": true,
-                  "stamp_scope": "image"
+                  "stamp_scope": "image",
+                  "install": null,
+                  "store_layout": "flat"
                 },
-                "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+                "cpu_model": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
                 "omp_num_threads": null,
                 "image_manifest": null,
                 "model_inputs": [
@@ -388,6 +512,10 @@
                     "sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f"
                   }
                 ],
+                "model_inputs_closure": {
+                  "count": 3,
+                  "sha256": "768b559a58e968a1b9f358408eff8b1c30efc78ad59c9d7726227333c8397494"
+                },
                 "diagnostics": [],
                 "pdk_stamp_comparison": {
                   "basis": "staged_model_inputs",
@@ -398,10 +526,17 @@
                   },
                   "status": "match"
                 },
-                "ngspice_init": null,
+                "ngspice_init": {
+                  "source": "thread_pin",
+                  "lines": [
+                    "set num_threads=1"
+                  ],
+                  "sha256": "sha256:2ef8c1ce0b4d65b62053c99e75b2bad1d1158582c6ca6cfc19b1e255c84ecfbc"
+                },
                 "threads_per_worker": 1,
                 "engine_build_comparison": {
-                  "status": "match"
+                  "status": "match",
+                  "digest": "mismatch"
                 }
               },
               "runner_model_inputs": [
@@ -419,10 +554,29 @@
                 }
               ],
               "runner_models_lib_sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e",
+              "runner_corner_section_libs": null,
               "runner_osdi_preload": null,
+              "corner_ids": [
+                "tt/2.100V/-40C",
+                "tt/2.100V/27C",
+                "tt/2.100V/125C",
+                "ff/2.100V/-40C",
+                "ff/2.100V/27C",
+                "ff/2.100V/125C",
+                "ss/2.100V/-40C",
+                "ss/2.100V/27C",
+                "ss/2.100V/125C",
+                "fs/2.100V/-40C",
+                "fs/2.100V/27C",
+                "fs/2.100V/125C",
+                "sf/2.100V/-40C",
+                "sf/2.100V/27C",
+                "sf/2.100V/125C"
+              ],
               "job_ceiling": {
                 "basis": "conservative_serial_bound",
                 "unit_count": 15,
+                "job_unit_count": 15,
                 "per_unit_timeout_s": 900,
                 "overhead_s": 120.0,
                 "job_bound_s": 13620.0,
@@ -432,13 +586,42 @@
                 "check": "warn",
                 "max_units_per_job": 3,
                 "recommended_hosts": 5,
-                "warning": "batch job bound 13620s (options.timeout_s 900s x 15 units + 120s; a conservative fully-serial upper bound, not a runtime estimate) exceeds the fleet's whole-job ceiling of 3600s (max_job_seconds from fleet_config); a job still running at the ceiling is killed and every unit is reported batch_job_timeout. Set request.remote.hosts to at least 5 to run one job per shard of at most 3 units, each within the ceiling"
+                "warning": "batch job bound 13620s (options.timeout_s 900s x 15 units + 120s; a conservative fully-serial upper bound, not a runtime estimate) exceeds the fleet's whole-job ceiling of 3600s (max_job_seconds from fleet_config); a job still running at the ceiling is killed and units without completion records are reported batch_job_timeout. Set request.remote.hosts to at least 5 to run one job per shard of at most 3 units, each within the ceiling",
+                "image_profile": "sim"
               },
               "models_lib_comparison": {
                 "status": "not_comparable",
                 "reason": "models_staged"
               }
-            }
+            },
+            "staged_model_inputs": [
+              {
+                "name": "sm141064.ngspice",
+                "field": "models.lib",
+                "kind": "library",
+                "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e",
+                "rewritten": true,
+                "source_sha256": "f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24",
+                "transform": "include-path-rewrite"
+              },
+              {
+                "name": "sm141064.spice",
+                "field": "models.lib",
+                "kind": "dependency",
+                "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e",
+                "rewritten": true,
+                "source_sha256": "f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24",
+                "transform": "include-path-rewrite"
+              },
+              {
+                "name": "sm141064_mim.spice",
+                "field": "models.lib",
+                "kind": "dependency",
+                "sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f",
+                "rewritten": false,
+                "source_sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f"
+              }
+            ]
           },
           "corners": [
             {
@@ -539,28 +722,37 @@
             "engine_version": "47",
             "ngspice_binary": "/usr/local/bin/ngspice",
             "engine_host": "worker",
-            "client_ngspice_binary": "ngspice (client-resolved binary; host path elided in the committed copy)",
             "remote": {
               "provider": "aws-batch-fleet",
-              "job_id": "klt-sim-61abb64f793e",
+              "job_id": "klt-sim-c95e3595e683",
+              "capacity": "spot",
+              "image_profile": "sim",
               "region": "us-east-1",
-              "instance_id": "i-04e9d8858ffd54230",
-              "instance_type": "c7i.8xlarge",
-              "availability_zone": "us-east-1d",
-              "ami_id": "ami-09c14f55df4958cbd",
+              "instance_type": "m6i.4xlarge",
               "lifecycle": "spot",
               "spot": true,
               "state": "done",
               "exit_code": "0",
-              "concurrency": "2",
-              "physical_cores": "16",
-              "elapsed_seconds": 11,
-              "client_submitted_at": "2026-11-20T19:02:54.100530Z",
-              "client_launched_at": "2026-11-20T19:03:30.771178Z",
-              "client_status_terminal_at": "2026-11-20T19:04:04.161652Z",
-              "client_collected_at": "2026-11-20T19:04:06.935549Z",
-              "runner_klt_version": "0.9.0",
-              "client_klt_version": "0.9.3.dev2553+g7038d71d93ff",
+              "concurrency": "1",
+              "physical_cores": "8",
+              "elapsed_seconds": 23,
+              "client_submitted_at": null,
+              "client_launched_at": null,
+              "client_status_terminal_at": "2026-12-28T03:43:41.760017Z",
+              "client_collected_at": "2026-12-28T03:43:42.900679Z",
+              "requested_max_workers": null,
+              "worker_max_workers": 8,
+              "runner_netlist_closure": [
+                {
+                  "sha256": "b3e7f92a4d2e36fd8c082c07df017e9e3bba2846a402cf158546a3e2ed15b538"
+                },
+                {
+                  "sha256": "4a1fb19a1a40382af09f9c3fd4bcea119b621911ff1e9b6a4222931794a5c218"
+                }
+              ],
+              "netlist_closure_verified_by": "worker",
+              "runner_klt_version": "0.10.0",
+              "client_klt_version": "0.10.15.dev36+gd15afcccff04",
               "runner_compatibility": "match",
               "runner_request_features": {
                 "required": [
@@ -576,8 +768,9 @@
                   "requested_binary": "ngspice",
                   "binary_source": "PATH",
                   "selected_path": "/usr/local/bin/ngspice",
-                  "version_banner": "******\n** ngspice-47 : Circuit level simulation program\n** Compiled with KLU Direct Linear Solver\n** The U. C. Berkeley CAD Group\n** Copyright 1985-1994, Regents of the University of California.\n** Copyright 2001-2026, The ngspice team.\n** Please get your ngspice manual from https://ngspice.sourceforge.io/docs.html\n** Please file your bug-reports at http://ngspice.sourceforge.net/bugrep.html\n** Creation Date: Fri Nov 13 23:19:32 UTC 2026\n******\n",
-                  "version_probe": "ok"
+                  "version_banner": "******\n** ngspice-47 : Circuit level simulation program\n** Compiled with KLU Direct Linear Solver\n** The U. C. Berkeley CAD Group\n** Copyright 1985-1994, Regents of the University of California.\n** Copyright 2001-2026, The ngspice team.\n** Please get your ngspice manual from https://ngspice.sourceforge.io/docs.html\n** Please file your bug-reports at http://ngspice.sourceforge.net/bugrep.html\n** Creation Date: Mon Dec  7 11:16:27 UTC 2026\n******\n",
+                  "version_probe": "ok",
+                  "binary_sha256": "b53a1e335ff21d2f323fcc433dc74e6d3f28f8e1004ed3525c8511c3cf784c9e"
                 },
                 "pdk": {
                   "variant": "gf180mcuD",
@@ -586,9 +779,11 @@
                   "stamp_sha256": "4ca10280ae9f293aa1ff69f0060a52e0026929111bda881503717469b429ce67",
                   "stamp_text": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
                   "models_staged": true,
-                  "stamp_scope": "image"
+                  "stamp_scope": "image",
+                  "install": null,
+                  "store_layout": "flat"
                 },
-                "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+                "cpu_model": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
                 "omp_num_threads": null,
                 "image_manifest": null,
                 "model_inputs": [
@@ -605,6 +800,10 @@
                     "sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f"
                   }
                 ],
+                "model_inputs_closure": {
+                  "count": 3,
+                  "sha256": "768b559a58e968a1b9f358408eff8b1c30efc78ad59c9d7726227333c8397494"
+                },
                 "diagnostics": [],
                 "pdk_stamp_comparison": {
                   "basis": "staged_model_inputs",
@@ -615,10 +814,17 @@
                   },
                   "status": "match"
                 },
-                "ngspice_init": null,
+                "ngspice_init": {
+                  "source": "thread_pin",
+                  "lines": [
+                    "set num_threads=1"
+                  ],
+                  "sha256": "sha256:2ef8c1ce0b4d65b62053c99e75b2bad1d1158582c6ca6cfc19b1e255c84ecfbc"
+                },
                 "threads_per_worker": 1,
                 "engine_build_comparison": {
-                  "status": "match"
+                  "status": "match",
+                  "digest": "mismatch"
                 }
               },
               "runner_model_inputs": [
@@ -636,10 +842,29 @@
                 }
               ],
               "runner_models_lib_sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e",
+              "runner_corner_section_libs": null,
               "runner_osdi_preload": null,
+              "corner_ids": [
+                "tt/2.100V/-40C",
+                "tt/2.100V/27C",
+                "tt/2.100V/125C",
+                "ff/2.100V/-40C",
+                "ff/2.100V/27C",
+                "ff/2.100V/125C",
+                "ss/2.100V/-40C",
+                "ss/2.100V/27C",
+                "ss/2.100V/125C",
+                "fs/2.100V/-40C",
+                "fs/2.100V/27C",
+                "fs/2.100V/125C",
+                "sf/2.100V/-40C",
+                "sf/2.100V/27C",
+                "sf/2.100V/125C"
+              ],
               "job_ceiling": {
                 "basis": "conservative_serial_bound",
                 "unit_count": 15,
+                "job_unit_count": 15,
                 "per_unit_timeout_s": 900,
                 "overhead_s": 120.0,
                 "job_bound_s": 13620.0,
@@ -649,13 +874,336 @@
                 "check": "warn",
                 "max_units_per_job": 3,
                 "recommended_hosts": 5,
-                "warning": "batch job bound 13620s (options.timeout_s 900s x 15 units + 120s; a conservative fully-serial upper bound, not a runtime estimate) exceeds the fleet's whole-job ceiling of 3600s (max_job_seconds from fleet_config); a job still running at the ceiling is killed and every unit is reported batch_job_timeout. Set request.remote.hosts to at least 5 to run one job per shard of at most 3 units, each within the ceiling"
+                "warning": "batch job bound 13620s (options.timeout_s 900s x 15 units + 120s; a conservative fully-serial upper bound, not a runtime estimate) exceeds the fleet's whole-job ceiling of 3600s (max_job_seconds from fleet_config); a job still running at the ceiling is killed and units without completion records are reported batch_job_timeout. Set request.remote.hosts to at least 5 to run one job per shard of at most 3 units, each within the ceiling",
+                "image_profile": "sim"
               },
               "models_lib_comparison": {
                 "status": "not_comparable",
                 "reason": "models_staged"
               }
+            },
+            "staged_model_inputs": [
+              {
+                "name": "sm141064.ngspice",
+                "field": "models.lib",
+                "kind": "library",
+                "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e",
+                "rewritten": true,
+                "source_sha256": "f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24",
+                "transform": "include-path-rewrite"
+              },
+              {
+                "name": "sm141064.spice",
+                "field": "models.lib",
+                "kind": "dependency",
+                "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e",
+                "rewritten": true,
+                "source_sha256": "f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24",
+                "transform": "include-path-rewrite"
+              },
+              {
+                "name": "sm141064_mim.spice",
+                "field": "models.lib",
+                "kind": "dependency",
+                "sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f",
+                "rewritten": false,
+                "source_sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f"
+              }
+            ]
+          },
+          "corners": [
+            {
+              "corner_id": "tt/2.100V/-40C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "tt/2.100V/27C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "tt/2.100V/125C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "ff/2.100V/-40C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "ff/2.100V/27C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "ff/2.100V/125C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "ss/2.100V/-40C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "ss/2.100V/27C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "ss/2.100V/125C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "fs/2.100V/-40C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "fs/2.100V/27C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "fs/2.100V/125C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "sf/2.100V/-40C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "sf/2.100V/27C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
+            },
+            {
+              "corner_id": "sf/2.100V/125C",
+              "status": "pass",
+              "diagnostics": [],
+              "produced_value": true
             }
+          ]
+        },
+        "device_only": {
+          "environment": {
+            "engine": "ngspice",
+            "engine_version": "47",
+            "ngspice_binary": "/usr/local/bin/ngspice",
+            "engine_host": "worker",
+            "remote": {
+              "provider": "aws-batch-fleet",
+              "job_id": "klt-sim-8de126cba5cc",
+              "capacity": "spot",
+              "image_profile": "sim",
+              "region": "us-east-1",
+              "instance_type": "m6i.4xlarge",
+              "lifecycle": "spot",
+              "spot": true,
+              "state": "done",
+              "exit_code": "0",
+              "concurrency": "1",
+              "physical_cores": "8",
+              "elapsed_seconds": 13,
+              "client_submitted_at": null,
+              "client_launched_at": "2026-12-28T03:47:36.123097Z",
+              "client_status_terminal_at": "2026-12-28T03:48:07.984312Z",
+              "client_collected_at": "2026-12-28T03:48:09.318793Z",
+              "capacity_wait": {
+                "requested_s": 600.0,
+                "source": "flag",
+                "waited_s": 26.056,
+                "attempts": 1
+              },
+              "requested_max_workers": null,
+              "worker_max_workers": 8,
+              "runner_netlist_closure": [
+                {
+                  "sha256": "94d401c454e26da12c872f54e005528b92b844751ca7ad15a8cf3447bf1f4c31"
+                },
+                {
+                  "sha256": "62e410c305435b765ef5157246d5ef74eaf9602eecb616015d1fca335be91f3c"
+                }
+              ],
+              "netlist_closure_verified_by": "worker",
+              "runner_klt_version": "0.10.0",
+              "client_klt_version": "0.10.15.dev36+gd15afcccff04",
+              "runner_compatibility": "match",
+              "runner_request_features": {
+                "required": [
+                  "measurements[].expr",
+                  "options.stage_model_inputs"
+                ],
+                "missing": [],
+                "status": "supported"
+              },
+              "worker_environment": {
+                "capture": "ok",
+                "simulator": {
+                  "requested_binary": "ngspice",
+                  "binary_source": "PATH",
+                  "selected_path": "/usr/local/bin/ngspice",
+                  "version_banner": "******\n** ngspice-47 : Circuit level simulation program\n** Compiled with KLU Direct Linear Solver\n** The U. C. Berkeley CAD Group\n** Copyright 1985-1994, Regents of the University of California.\n** Copyright 2001-2026, The ngspice team.\n** Please get your ngspice manual from https://ngspice.sourceforge.io/docs.html\n** Please file your bug-reports at http://ngspice.sourceforge.net/bugrep.html\n** Creation Date: Mon Dec  7 11:16:27 UTC 2026\n******\n",
+                  "version_probe": "ok",
+                  "binary_sha256": "b53a1e335ff21d2f323fcc433dc74e6d3f28f8e1004ed3525c8511c3cf784c9e"
+                },
+                "pdk": {
+                  "variant": "gf180mcuD",
+                  "root": "/opt/pdk",
+                  "stamp_scheme": "sources-sha256",
+                  "stamp_sha256": "4ca10280ae9f293aa1ff69f0060a52e0026929111bda881503717469b429ce67",
+                  "stamp_text": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+                  "models_staged": true,
+                  "stamp_scope": "image",
+                  "install": null,
+                  "store_layout": "flat"
+                },
+                "cpu_model": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
+                "omp_num_threads": null,
+                "image_manifest": null,
+                "model_inputs": [
+                  {
+                    "name": "sm141064.ngspice",
+                    "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e"
+                  },
+                  {
+                    "name": "sm141064.spice",
+                    "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e"
+                  },
+                  {
+                    "name": "sm141064_mim.spice",
+                    "sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f"
+                  }
+                ],
+                "model_inputs_closure": {
+                  "count": 3,
+                  "sha256": "768b559a58e968a1b9f358408eff8b1c30efc78ad59c9d7726227333c8397494"
+                },
+                "diagnostics": [],
+                "pdk_stamp_comparison": {
+                  "basis": "staged_model_inputs",
+                  "client_stamp": {
+                    "variant": "gf180mcuD",
+                    "stamp_scheme": "sources-sha256",
+                    "stamp_sha256": "4ca10280ae9f293aa1ff69f0060a52e0026929111bda881503717469b429ce67"
+                  },
+                  "status": "match"
+                },
+                "ngspice_init": {
+                  "source": "thread_pin",
+                  "lines": [
+                    "set num_threads=1"
+                  ],
+                  "sha256": "sha256:2ef8c1ce0b4d65b62053c99e75b2bad1d1158582c6ca6cfc19b1e255c84ecfbc"
+                },
+                "threads_per_worker": 1,
+                "engine_build_comparison": {
+                  "status": "match",
+                  "digest": "mismatch"
+                }
+              },
+              "runner_model_inputs": [
+                {
+                  "name": "sm141064.ngspice",
+                  "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e"
+                },
+                {
+                  "name": "sm141064.spice",
+                  "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e"
+                },
+                {
+                  "name": "sm141064_mim.spice",
+                  "sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f"
+                }
+              ],
+              "runner_models_lib_sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e",
+              "runner_corner_section_libs": null,
+              "runner_osdi_preload": null,
+              "corner_ids": [
+                "tt/2.100V/-40C",
+                "tt/2.100V/27C",
+                "tt/2.100V/125C",
+                "ff/2.100V/-40C",
+                "ff/2.100V/27C",
+                "ff/2.100V/125C",
+                "ss/2.100V/-40C",
+                "ss/2.100V/27C",
+                "ss/2.100V/125C",
+                "fs/2.100V/-40C",
+                "fs/2.100V/27C",
+                "fs/2.100V/125C",
+                "sf/2.100V/-40C",
+                "sf/2.100V/27C",
+                "sf/2.100V/125C"
+              ],
+              "job_ceiling": {
+                "basis": "conservative_serial_bound",
+                "unit_count": 15,
+                "job_unit_count": 15,
+                "per_unit_timeout_s": 900,
+                "overhead_s": 120.0,
+                "job_bound_s": 13620.0,
+                "max_job_seconds": 3600.0,
+                "max_job_seconds_source": "fleet_config",
+                "exceeds_ceiling": true,
+                "check": "warn",
+                "max_units_per_job": 3,
+                "recommended_hosts": 5,
+                "warning": "batch job bound 13620s (options.timeout_s 900s x 15 units + 120s; a conservative fully-serial upper bound, not a runtime estimate) exceeds the fleet's whole-job ceiling of 3600s (max_job_seconds from fleet_config); a job still running at the ceiling is killed and units without completion records are reported batch_job_timeout. Set request.remote.hosts to at least 5 to run one job per shard of at most 3 units, each within the ceiling",
+                "image_profile": "sim"
+              },
+              "models_lib_comparison": {
+                "status": "not_comparable",
+                "reason": "models_staged"
+              }
+            },
+            "staged_model_inputs": [
+              {
+                "name": "sm141064.ngspice",
+                "field": "models.lib",
+                "kind": "library",
+                "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e",
+                "rewritten": true,
+                "source_sha256": "f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24",
+                "transform": "include-path-rewrite"
+              },
+              {
+                "name": "sm141064.spice",
+                "field": "models.lib",
+                "kind": "dependency",
+                "sha256": "f905b0737ed31b4916359455becc3ba22c1c3228d9e1e83e265e9e32d0b9403e",
+                "rewritten": true,
+                "source_sha256": "f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24",
+                "transform": "include-path-rewrite"
+              },
+              {
+                "name": "sm141064_mim.spice",
+                "field": "models.lib",
+                "kind": "dependency",
+                "sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f",
+                "rewritten": false,
+                "source_sha256": "9b85cd009968d9aeb6b61046b24a63f39d6a463c4e4aee3949c8fd183c06666f"
+              }
+            ]
           },
           "corners": [
             {
@@ -2069,45 +2617,377 @@
     },
     "detail": "the reference (schematic) and extracted netlists instantiate the same device models/`.subckt`s and differ only in how many instances of each they carry. The usual cause is finger/multiplier decomposition: the layout draws a device as several fingers while the schematic has one instance (with `nf`/`m`, or none), a difference `klt lvs` has already reconciled. It does not by itself make `delta[]` unrelated, but representation effects (fingering, AS/AD) are folded into `delta[]` alongside the parasitics. See docs/cli/pex.md's `model_mismatch` section"
   },
+  "instance_params_not_carried": {
+    "pfet_03v3": [
+      "m",
+      "nf",
+      "nrd",
+      "nrs",
+      "sa",
+      "sb",
+      "sd"
+    ]
+  },
+  "device_delta": [
+    {
+      "model": "pfet_03v3",
+      "parameter": "ad",
+      "reference": [
+        "'int((nf+1)/2) * W/nf * 0.18u'",
+        "'int((nf+1)/2) * W/nf * 0.18u'"
+      ],
+      "extracted": [
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "30.8P",
+        "30.8P",
+        "30.8P"
+      ],
+      "status": "unevaluated"
+    },
+    {
+      "model": "pfet_03v3",
+      "parameter": "as",
+      "reference": [
+        "'int((nf+2)/2) * W/nf * 0.18u'",
+        "'int((nf+2)/2) * W/nf * 0.18u'"
+      ],
+      "extracted": [
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "18.2P",
+        "30.8P",
+        "30.8P",
+        "30.8P"
+      ],
+      "status": "unevaluated"
+    },
+    {
+      "model": "pfet_03v3",
+      "parameter": "l",
+      "reference": [
+        "0.28u",
+        "0.28u"
+      ],
+      "extracted": [
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U",
+        "0.28U"
+      ],
+      "status": "differs"
+    },
+    {
+      "model": "pfet_03v3",
+      "parameter": "pd",
+      "reference": [
+        "'2*int((nf+1)/2) * (W/nf + 0.18u)'",
+        "'2*int((nf+1)/2) * (W/nf + 0.18u)'"
+      ],
+      "extracted": [
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "140.88U",
+        "140.88U",
+        "140.88U"
+      ],
+      "status": "unevaluated"
+    },
+    {
+      "model": "pfet_03v3",
+      "parameter": "ps",
+      "reference": [
+        "'2*int((nf+2)/2) * (W/nf + 0.18u)'",
+        "'2*int((nf+2)/2) * (W/nf + 0.18u)'"
+      ],
+      "extracted": [
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "70.52U",
+        "140.88U",
+        "140.88U",
+        "140.88U"
+      ],
+      "status": "unevaluated"
+    },
+    {
+      "model": "pfet_03v3",
+      "parameter": "w",
+      "reference": [
+        "70u",
+        "2800u"
+      ],
+      "extracted": [
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U",
+        "70U"
+      ],
+      "status": "differs"
+    }
+  ],
   "flatten_schematic": false,
   "schematic_flatten": null,
   "provenance": {
-    "klt_version": "0.9.3.dev2553+g7038d71d93ff",
-    "klt_git_commit": "7038d71d93ffe41e01475027e030a52973403340",
-    "klt_reinstall_spec": "klayout-tools @ git+https://github.com/2AMLogic/klayout-tools@7038d71d93ffe41e01475027e030a52973403340",
-    "klayout_version": "0.30.12",
+    "klt_version": "0.10.15.dev36+gd15afcccff04",
+    "klt_git_commit": "d15afcccff048e2e3112c437dcb05ec964571cf3",
+    "klt_reinstall_spec": "klayout-tools @ git+https://github.com/2AMLogic/klayout-tools@d15afcccff048e2e3112c437dcb05ec964571cf3",
+    "klayout_version": "0.30.14",
     "pdk": {
       "name": "gf180mcuD",
       "source": "search root: ~/.ciel",
       "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
-      "ambiguous_sources": [
-        "search root: ~/.volare"
-      ]
+      "install": {
+        "sha256": "307fa030469edc6d1f7b3b8fa42d10dc41d19525bad49cb26a8572bf45fa4918",
+        "version": "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+        "via": "artifact-broker",
+        "synced": "2026-12-26T06:20:08Z"
+      },
+      "store_layout": "manager_family"
     },
     "deck": {
       "name": "gf180mcu",
-      "content_hash": "sha256:491eddc17dcbcfde58e862c8106389b31cc77690ccc9b7046a901cf0a96058e3",
+      "content_hash": "sha256:0cfbff588151af5c5a11070418b5debef03c4b2ba72261c1d4ae0d7564c0b29d",
       "released": false,
       "options": {
         "metal_top": "9K",
         "mim_cap": "cap_mim_2f0_m4m5_noshield",
+        "parasitic_corner": "nominal",
         "poly_res": "1k"
       },
       "options_explicit": {
         "metal_top": false,
         "mim_cap": false,
+        "parasitic_corner": false,
         "poly_res": false
       },
-      "options_hash": "sha256:6a7dc7660a470994263c5ca8ace6d8ac8c605d77e6876a9c5490949de6e7cb05"
+      "options_hash": "sha256:37e7e5ceccfed70a69315452320ddf7b5e64db419f06833c80a71e6236549e07"
     },
     "input": {
-      "content_hash": "sha256:19d5125a5f93c34b9cde531e4841985017539cd4bd1d6472376a1a002382d172",
+      "content_hash": "sha256:8d04eb79cee1cb536803c1a95a281cc23e84a1cfe6583b7043673d36ff9291ac",
       "role": "layout"
-    }
+    },
+    "klayout_version_mismatch": false
   },
   "device_only_netlist": {
-    "path": "layout/.work/pex-786/pass_array.pex.device-only.spice",
-    "scope": "repo"
+    "path": null,
+    "scope": "external"
   },
   "device_only_netlist_sha256": "sha256:62e410c305435b765ef5157246d5ef74eaf9602eecb616015d1fca335be91f3c",
   "device_card_count": 41,
