@@ -177,3 +177,29 @@ times are on issue #783. No local grid was run.
 is unmeasured. EN = 0 current is measured non-zero. Ratification should
 follow the paired extra run and the operator's disposition of the EN = 0
 clause in #320.
+## Update (2026-12-29, issue #783, proposed)
+
+Status stays `proposed`. The paired extra-capacitor ramp run now covers 80 of
+its 100 points:
+[20261229-ss-783-extra-pair](../../sim/soft-start/records/20261229-ss-783-extra-pair.md),
+both DUTs on the same bench, models (open_pdks `f6eeac7…`) and simulator
+binary (ngspice-47).
+
+At the reporter's 0.1 % relative tolerance, 78 paired points are no worse than
+the ideal source (all 78 at or below it exactly), 2 are worse and 20 are
+unsolved.
+
+- **Worse**: 0.33 µF / 0.5 Ω / 36 Ω at −40 °C. ss / 3.63 V reads 1.3329
+  against 1.0697 V/ms (+24.6 %), res_ss / 2.97 V 1.4419 against 1.2046 V/ms
+  (+19.7 %). The 1.4 V crossings of the two DUTs agree; the 0.4 V crossings do
+  not. A hold-release output step reaching 0.4 V early on the ideal source
+  would explain this, but no waveform was kept to confirm it.
+- **Unsolved**: all 20 points of 0.33 µF / 1 mΩ / 36 Ω. The servo request was
+  refused with `batch_no_capacity` and never launched.
+
+**Recommendation: defer.** The extra-capacitor comparison does not show the
+servo ramp to be no worse than the idealized element: two points exceed it and
+one configuration is unpaired. The exact-zero EN requirement is also still
+unmet (0.851 nA and 0.857 nA at ff / 125 °C / 3.63 V; #320 and the operator).
+The ratified bounds, the matrix and the Startup row's standing grading are
+unchanged.
