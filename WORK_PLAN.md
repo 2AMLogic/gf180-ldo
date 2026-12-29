@@ -1,7 +1,7 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-27T22:03:26Z (snapshot; compare against live labels)_
+_Generated: 2026-12-29T06:37:44Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,9 +18,12 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
+- **#284**: [Parent #173] Lay out the error amplifier as a DRC/LVS-clean cell registered in drclvs.py's CELLS *(held)*
+- **#290**: [Parent #173] Lay out the current-limit block (ldo_ilimit) as a DRC/LVS-clean cell *(held)*
+- **#291**: [Parent #173] Lay out the soft-start block (ldo_softstart) as a DRC/LVS-clean cell *(held)*
 - **#312**: error_amp mixes ppolyf_u_1k and ppolyf_u_3k, which gf180mcu cannot build on one die — DR-0033 needs amending (blocks #284)
 - **#320**: ldo_ilimit's Fbias / ldo_softstart's Fss_ramp: replace the idealized VREF-derived bias-current mirror with a real device (blocks #290, #291) *(held)*
-- **#783**: DR-0037 bias servo: record the paired soft-start ramp at 100 extra-capacitor points *(held)*
+- **#783**: DR-0037 bias servo: record the paired soft-start ramp at 100 extra-capacitor points
 
 ## Ready
 
@@ -41,6 +44,7 @@ Issues currently being built (`loom:building`).
 
 - **#302**: soft-start: make the FB-injection element's settled residual supply-independent, so the ratified 50 dB PSRR row closes (DR-0031 / T8)
 - **#312**: error_amp mixes ppolyf_u_1k and ppolyf_u_3k, which gf180mcu cannot build on one die — DR-0033 needs amending (blocks #284)
+- **#783**: DR-0037 bias servo: record the paired soft-start ramp at 100 extra-capacitor points
 
 ## PRs Awaiting Review
 
@@ -70,14 +74,14 @@ Issues carrying `loom:curated`.
 - **#483**: load-transient: 8 of 81 PVT points exceed the ratified 150 mV excursion on the DR-0037 DUT (old DUT passes 81/81 at the same pin) *(curated)*
 - **#484**: mc-output-accuracy: divider-identity residual is ~2 uV (bound 1 uV) at all 45 points, and ff/sf 125C 3.63V leave the mean and sigma bounds, on the DR-0037 DUT *(curated)* *(held)*
 - **#501**: Recompensate the 50 mA loop for ceramic (low-ESR) output caps so the full Load-transient row can be restored (follow-up to #483) *(curated)* *(held)*
-- **#783**: DR-0037 bias servo: record the paired soft-start ramp at 100 extra-capacitor points *(curated)* *(held)*
-- **#786**: T1 item 7 groundwork: `klt pex` schematic-vs-extracted delta on `pass_array` (dropout and on-resistance), ahead of the full post-layout re-run *(curated)* *(held)*
+- **#783**: DR-0037 bias servo: record the paired soft-start ramp at 100 extra-capacitor points *(curated)*
 - **#814**: Share the standalone SPICE deck preamble and regenerate item-9 evidence *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#170**: [Epic #542] 3A — gf180-ldo maturation + Challenge #5 brief *(architect)* *(held)*
 - **#1067**: Reuse the netlists produced by LVS negative-control preflight *(hermit)* *(held)*
+- **#1075**: Reuse compiled testbench jobs when submitting split batch requests *(hermit)*
 
 ## Epics
 
@@ -89,13 +93,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 3 |
+| Important | 6 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
-| Held, no other bucket | 13 |
+| In Progress (`loom:building`) | 3 |
+| Held, no other bucket | 9 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 15 |
-| Architect / Hermit proposals | 2 |
+| Curated | 14 |
+| Architect / Hermit proposals | 3 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->

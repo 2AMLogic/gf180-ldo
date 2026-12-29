@@ -9,6 +9,19 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-29
+
+- **PR #1077**: chore(loom): resync installed Loom to v0.20.200
+- **Issue #376** (closed): Auditor Capability Request: Python 3 runtime on auditor host
+
+### 2026-12-28
+
+- **PR #1076**: chore(loom): resync installed Loom to v0.20.199
+- **PR #1074**: chore(loom): resync installed Loom to v0.20.196
+- **PR #791**: feat(pex): prove the klt pex route on pass_array with a per-corner schematic-vs-extracted delta
+- **Issue #786** (closed): T1 item 7 groundwork: `klt pex` schematic-vs-extracted delta on `pass_array` (dropout and on-resistance), ahead of the full post-layout re-run
+- **Issue #793** (closed): Place the Doctor run for PR #791 on a batch-enabled worker
+
 ### 2026-12-27
 
 - **PR #1072**: chore(loom): resync installed Loom to v0.20.192
