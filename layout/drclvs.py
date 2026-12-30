@@ -600,7 +600,7 @@ def run(args: argparse.Namespace) -> int:
     summary["netlist_devices"] = len(device_lines)
     print(
         "      controls  : "
-        + ", ".join(f"{c.tag} ({c.what})" for c in controls.values())
+        + ", ".join(f"{c.tag} ({c.what})" for c, _ in controls.values())
         + " -- all applicable"
     )
 
@@ -756,10 +756,10 @@ def run(args: argparse.Namespace) -> int:
     # control exercised any other way would prove nothing about the report
     # being committed.
     summary["lvs_negative_controls"] = {}
-    for control in controls.values():
+    for control, bad_text in controls.values():
         tag, what, implication = control.tag, control.what, control.implication
         bad = run_dir / f"{spec.cell}.control-{tag}.spice"
-        bad.write_text(apply_control(spec, control, netlist_text))
+        bad.write_text(bad_text)
         request = build_klt_lvs_request(
             spec, pdk,
             os.path.relpath(stage_gds, run_dir),

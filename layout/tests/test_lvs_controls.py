@@ -303,19 +303,42 @@ class ControlSetTests(unittest.TestCase):
         text = committed_netlist(spec)
         controls = drclvs.check_controls_apply(spec, text)
         self.assertEqual(sorted(controls), ["parameter", "passive-r", "topology"])
-        self.assertIs(controls["topology"], drclvs.PASSIVE_CONTROLS[0])
-        self.assertIs(controls["parameter"], drclvs.PASSIVE_CONTROLS[1])
-        for control in controls.values():
-            self.assertNotEqual(control.mutate(text), text)
+        self.assertIs(controls["topology"][0], drclvs.PASSIVE_CONTROLS[0])
+        self.assertIs(controls["parameter"][0], drclvs.PASSIVE_CONTROLS[1])
+        for control, mutated in controls.values():
+            self.assertNotEqual(mutated, text)
+            self.assertEqual(mutated, control.mutate(text))
 
     def test_check_controls_apply_returns_the_set_the_stages_run(self):
         for key, spec in drclvs.CELLS.items():
             with self.subTest(cell=key):
                 text = committed_netlist(spec)
-                self.assertEqual(
-                    sorted(drclvs.check_controls_apply(spec, text)),
-                    sorted(drclvs.build_controls(text, spec.controls)),
-                )
+                checked = drclvs.check_controls_apply(spec, text)
+                built = drclvs.build_controls(text, spec.controls)
+                self.assertEqual(list(checked), list(built))
+                for tag, (control, mutated) in checked.items():
+                    self.assertEqual(control.tag, tag)
+                    self.assertEqual(
+                        mutated, drclvs.apply_control(spec, built[tag], text)
+                    )
+
+    def test_each_control_mutates_exactly_once(self):
+        """The checked text is the compared text, not a second computation."""
+        calls = []
+
+        def counting(control):
+            def mutate(text):
+                calls.append(control.tag)
+                return control.mutate(text)
+
+            return dataclasses.replace(control, mutate=mutate)
+
+        spec = dataclasses.replace(
+            drclvs.TESTCELL_SPEC,
+            controls=tuple(counting(c) for c in drclvs.MOS_CONTROLS),
+        )
+        drclvs.check_controls_apply(spec, committed_netlist(spec))
+        self.assertEqual(calls, ["topology", "parameter"])
 
 
 if __name__ == "__main__":

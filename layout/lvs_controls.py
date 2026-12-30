@@ -435,18 +435,22 @@ def apply_control(spec: CellSpec, control: Control, text: str) -> str:
     return mutated
 
 
-def check_controls_apply(spec: CellSpec, text: str) -> dict[str, Control]:
+def check_controls_apply(
+    spec: CellSpec, text: str
+) -> dict[str, tuple[Control, str]]:
     """Prove every control this run will use corrupts this netlist, before any LVS.
 
     Run up front, so a cell whose controls do not apply fails *before* the
     intact LVS comparison prints ``lvs: MATCH``. This guards against a run
     that reports a match and only afterwards discovers its controls were
     inert. Covers both the cell's registered pair and the passive-geometry
-    controls build_controls() adds, and returns that full set so the stages
-    run exactly what was checked.
+    controls build_controls() adds, and returns that full set, keyed by tag,
+    each control paired with the corrupted netlist that passed the check, so
+    the stages compare exactly the text that was checked.
     """
     require_control_pair(spec)
     controls = build_controls(text, spec.controls)
-    for control in controls.values():
-        apply_control(spec, control, text)
-    return controls
+    return {
+        tag: (control, apply_control(spec, control, text))
+        for tag, control in controls.items()
+    }
