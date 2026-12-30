@@ -11,6 +11,9 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ### 2026-12-29
 
+- **PR #1080**: chore(loom): resync installed Loom to v0.20.203
+- **PR #1079**: sim(soft-start): extra-capacitor ramp pair, 80 of 100 points; DR-0037 update (defer)
+- **Issue #783** (closed): DR-0037 bias servo: record the paired soft-start ramp at 100 extra-capacitor points
 - **PR #1077**: chore(loom): resync installed Loom to v0.20.200
 - **Issue #376** (closed): Auditor Capability Request: Python 3 runtime on auditor host
 
