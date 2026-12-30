@@ -373,6 +373,16 @@ def supply_in_waveform(tb: tbmod.Testbench) -> bool:
     return bool(_SUPPLY_WAVEFORM.search(tb.fragment_text()))
 
 
+def _split_job_name(stem: str, vdd: float, tag: str) -> str:
+    """The name of one split request: a bench or state ``stem`` at one supply."""
+    return f"{stem}-{vdd:.2f}v-{tag}"
+
+
+def _bind(job: kb.Job, stem: str, vdd: float, tag: str, dut: Path, job_opts: dict) -> kb.Job:
+    """``job`` for one A/B variant; ``job_opts`` apply last, over the name and DUT."""
+    return replace(replace(job, name=_split_job_name(stem, vdd, tag), dut_netlist=dut), **job_opts)
+
+
 def supply_jobs(tb: tbmod.Testbench, tag: str, dut: Path, only: str | None = None,
                 process=FULL_PROCESS) -> dict[float, kb.Job]:
     """{supply: Job} for a single-analysis bench whose supply is a ``{vdd_val}`` waveform.
@@ -386,7 +396,7 @@ def supply_jobs(tb: tbmod.Testbench, tag: str, dut: Path, only: str | None = Non
     axes = {"process": tuple(process), "temps": tuple(tb.temperatures_c),
             **{k: v for k, v in kb.only_axes(only).items() if k != "supplies"}}
     supplies = kb.only_axes(only).get("supplies") or supply_points(tb.nominal_supply_v, tb.supply_tolerance)
-    return {v: kb.Job(name=f"{tb.name}-{v:.2f}v-{tag}", body=body(tb, v), dut_netlist=dut,
+    return {v: kb.Job(name=_split_job_name(tb.name, v, tag), body=body(tb, v), dut_netlist=dut,
                       analysis=analysis, measurements=specs, supply_key="vdd_val", supplies=(v,),
                       supply_in_body=True, stage_model_inputs=True,
                       ngspice_init=(f"set numdgt={DIGITS}", f"set measureprec={DIGITS}"), **axes)
@@ -413,7 +423,7 @@ def jobs(tb: tbmod.Testbench, tag: str, dut: Path,
         "temps": tuple(tb.temperatures_c),
         **{k: v for k, v in kb.only_axes(only).items() if k != "supplies"},
     }
-    return {(s.name, v): kb.Job(name=f"{s.name}-{v:.2f}v-{tag}", body=body(tb, v), dut_netlist=dut,
+    return {(s.name, v): kb.Job(name=_split_job_name(s.name, v, tag), body=body(tb, v), dut_netlist=dut,
                                 analysis=s.analysis, measurements=with_spec_rows(tb, s.specs), supply_key="vdd_val",
                                 supplies=(v,), supply_in_body=True, stage_model_inputs=True,
                                 ngspice_init=(*init, f"set numdgt={DIGITS}", f"set measureprec={DIGITS}"),
@@ -577,10 +587,12 @@ def _run_supplies(tb, args, dest: Path, repo: Path, dut_rel: str, job_opts: dict
 
     from .klt_ab import run_ab
 
-    supplies = list(supply_jobs(tb, "probe", Path(args.dut), args.only))
+    # Built once; each A/B variant rebinds only the name and the DUT netlist.
+    built = supply_jobs(tb, "probe", Path(args.dut), args.only)
+    supplies = list(built)
 
     def go(vin):
-        return run_ab(lambda n, d: replace(supply_jobs(tb, n, d, args.only)[vin], **job_opts), Path(args.dut),
+        return run_ab(lambda n, d: _bind(built[vin], tb.name, vin, n, d, job_opts), Path(args.dut),
                       args.baseline_ref, dest / f"klt-{vin:.2f}v", repo,
                       backend=args.backend, dut_rel=dut_rel)
 
@@ -605,11 +617,13 @@ def _run_states(tb, args, dest: Path, repo: Path, dut_rel: str, job_opts: dict) 
 
     from .klt_ab import run_ab
 
-    names = list(jobs(tb, "probe", Path(args.dut), args.only))
+    # Built once; each A/B variant rebinds only the name and the DUT netlist.
+    built = jobs(tb, "probe", Path(args.dut), args.only)
+    names = list(built)
 
     def go(key):
         state, vin = key
-        return state, run_ab(lambda n, d: replace(jobs(tb, n, d, args.only)[key], **job_opts), Path(args.dut),
+        return state, run_ab(lambda n, d: _bind(built[key], state, vin, n, d, job_opts), Path(args.dut),
                              args.baseline_ref, dest / f"klt-{state}-{vin:.2f}v", repo,
                              backend=args.backend, dut_rel=dut_rel)
 

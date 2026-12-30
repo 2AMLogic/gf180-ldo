@@ -16,6 +16,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
@@ -41,6 +42,37 @@ def _no_pdk(variant=None):
     raise AssertionError("a PDK-free refusal must not resolve the PDK")
 
 
+def _check_split_dispatch(test, run, builder: str, tb, job_opts: dict) -> None:
+    """Drive a split dispatch path with ``run_ab`` stubbed out.
+
+    ``builder`` (``supply_jobs`` or ``jobs``) must compile once, and every job
+    a factory returns must equal a fresh build for that tag and DUT with
+    ``job_opts`` applied over it.
+    """
+    from harness import klt_ab
+
+    real = getattr(ta, builder)
+    duts = {"new": DUT, "baseline": Path("baseline-dut.spice")}
+    seen = []
+
+    def fake_run_ab(job_factory, dut, baseline_ref, dest, repo, **kw):
+        seen.extend((dest.name, tag, job_factory(tag, path)) for tag, path in duts.items())
+        return {}
+
+    args = types.SimpleNamespace(dut=str(DUT), only=None, baseline_ref="HEAD", backend="local")
+    with mock.patch.object(klt_ab, "run_ab", fake_run_ab), \
+            mock.patch.object(ta, builder, wraps=real) as compiled:
+        run(tb, args, Path("dest"), REPO, "design/netlist/ldo_core.spice", job_opts)
+    test.assertEqual(compiled.call_count, 1)
+
+    expected = []
+    for key in real(tb, "new", DUT):
+        leaf = f"klt-{key[0]}-{key[1]:.2f}v" if isinstance(key, tuple) else f"klt-{key:.2f}v"
+        expected += [(leaf, tag, dataclasses.replace(real(tb, tag, path)[key], **job_opts))
+                     for tag, path in duts.items()]
+    test.assertEqual(seen, expected)
+
+
 class SupplyWaveform(unittest.TestCase):
     """A supply written as a ``{vdd_val}`` PWL cannot be ``alter``ed by klt (#469)."""
 
@@ -58,6 +90,10 @@ class SupplyWaveform(unittest.TestCase):
             self.assertIn(f".param vdd_val={vin!r}", job.body)
             self.assertNotIn("supply_v", job.request()["corners"])
             self.assertEqual(len(job.process), 9)       # the full 81-point grid, 27 per request
+
+    def test_dispatch_compiles_once_and_binds_each_variant(self):
+        _check_split_dispatch(self, ta._run_supplies, "supply_jobs", _tb("startup"),
+                              {"timeout_s": 1700, "batch": {"max_units_per_job": 2}})
 
     def test_job_opts_reach_the_request(self):
         job = dataclasses.replace(next(iter(ta.supply_jobs(_tb("startup"), "new", DUT).values())),
@@ -359,6 +395,11 @@ class MultiStateJobs(unittest.TestCase):
             self.assertEqual({v for _, v in js}, {2.97, 3.3, 3.63}, slug)
             for j in js.values():
                 self.assertEqual(len(j.process) * len(j.temps), n, slug)
+
+    def test_dispatch_compiles_once_and_binds_each_variant(self):
+        # A job option overrides a bound field, as it does a built one.
+        for job_opts in ({"timeout_s": 1700}, {"name": "override"}):
+            _check_split_dispatch(self, ta._run_states, "jobs", _tb("amp-openloop"), job_opts)
 
     def test_the_supply_is_in_the_body_not_an_axis(self):
         # The fleet worker rejects a swept corners.params axis (params_unsupported_worker).
