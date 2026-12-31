@@ -9,6 +9,13 @@ Merged PRs and closed issues from the initial 30-day Guide review window.
 
 ## Entries
 
+### 2026-12-30
+
+- **Issue #1067** (closed): Reuse the netlists produced by LVS negative-control preflight
+- **PR #1083**: layout: reuse the netlists produced by the LVS negative-control preflight
+- **Issue #1075** (closed): Reuse compiled testbench jobs when submitting split batch requests
+- **PR #1082**: sim: reuse compiled testbench jobs when submitting split batch requests
+
 ### 2026-12-29
 
 - **PR #1080**: chore(loom): resync installed Loom to v0.20.203

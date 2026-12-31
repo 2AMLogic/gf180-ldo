@@ -1,7 +1,7 @@
 # Work Plan
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-30T11:28:06Z (snapshot; compare against live labels)_
+_Generated: 2026-12-31T12:15:44Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,6 +18,7 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
+- **#212**: Startup is 60× slower than TLV7xx because of the ramp bound, not the process — restate the Startup row as a startup-current budget at 1 µF and re-centre the soft-start ~5× faster *(held)*
 - **#284**: [Parent #173] Lay out the error amplifier as a DRC/LVS-clean cell registered in drclvs.py's CELLS *(held)*
 - **#290**: [Parent #173] Lay out the current-limit block (ldo_ilimit) as a DRC/LVS-clean cell *(held)*
 - **#291**: [Parent #173] Lay out the soft-start block (ldo_softstart) as a DRC/LVS-clean cell *(held)*
@@ -77,8 +78,6 @@ Issues carrying `loom:curated`.
 ## Proposed (Architect / Hermit)
 
 - **#170**: [Epic #542] 3A — gf180-ldo maturation + Challenge #5 brief *(architect)* *(held)*
-- **#1067**: Reuse the netlists produced by LVS negative-control preflight *(hermit)* *(held)*
-- **#1075**: Reuse compiled testbench jobs when submitting split batch requests *(hermit)*
 
 ## Epics
 
@@ -90,13 +89,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 5 |
+| Important | 6 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 9 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 13 |
-| Architect / Hermit proposals | 3 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
