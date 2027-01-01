@@ -45,22 +45,25 @@ class RewritePassivesTests(unittest.TestCase):
             out, "Rbias NBIAS RBT VSS ppolyf_u_1k l=1000u w=1u m=1\n"
         )
 
-    def test_capacitor_becomes_a_primitive_c_with_l_and_w(self):
+    def test_capacitor_becomes_a_primitive_c_with_c_length_and_c_width(self):
         out, count = lvs_form.rewrite_passives(
             "XCc NZ OUT cap_mim_2f0_m2m3_noshield c_width=48u c_length=48u m=1\n"
         )
         self.assertEqual(count, 1)
         self.assertEqual(
-            out, "Cc NZ OUT cap_mim_2f0fF l=48u w=48u m=1\n"
+            out, "Cc NZ OUT cap_mim_2f0fF c_length=48u c_width=48u m=1\n"
         )
 
-    def test_cap_pdk_params_keeps_the_pdk_capacitor_spelling(self):
+    def test_the_two_families_keep_their_own_geometry_spelling(self):
         """klt's subckt-call conversion derives A/P only from c_length/c_width;
-        resistors keep l=/w= either way."""
+        resistors keep l=/w= either way.
+
+        Asymmetric dimensions on purpose: the capacitor's length stays its
+        length whichever key it is spelled under, so a transpose would show.
+        """
         out, count = lvs_form.rewrite_passives(
             "XCc NZ OUT cap_mim_2f0_m2m3_noshield c_width=48u c_length=40u m=1\n"
             "XRb A B VSS ppolyf_u_1k r_width=1u r_length=10u m=1\n",
-            cap_pdk_params=True,
         )
         self.assertEqual(count, 2)
         self.assertEqual(
@@ -102,7 +105,7 @@ class RewritePassivesTests(unittest.TestCase):
         lines = out.splitlines()
         self.assertIn("R1 RM RP VSS ppolyf_u_1k l=10u w=1u m=1", lines)
         self.assertIn(
-            "C1 CT CB cap_mim_2f0fF l=20u w=20u m=1", lines
+            "C1 CT CB cap_mim_2f0fF c_length=20u c_width=20u m=1", lines
         )
         # the FET line and every structural line survive untouched
         self.assertIn("M1 D G S VSS nfet_03v3 L=0.28u W=6u nf=2 m=1", lines)
@@ -172,13 +175,15 @@ class MimcapModelTokenTests(unittest.TestCase):
     classes BY NAME, so a pass-through token pairs with nothing and the cell
     mismatches with no rule-level diagnosis (issue #642).
 
-    The deck registers only ONE flavour per run, selected by its ``mim_cap``
-    switch, and ``drclvs.py`` pins that switch to ``2`` -- whose case
-    registers exactly ``cap_mim_2f0fF`` (issue #680). So the renderer maps
-    only that flavour: a ``cap_mim_*`` token naming any other flavour, in
-    either spelling, would compare a class the run never registers -- the
-    same undiagnosed-mismatch end state -- and is a loud error rather than
-    a silently mapped or passed-through token.
+    The deck registers only ONE flavour per run, and ``drclvs.py`` pins it
+    through the curated deck's ``mim_cap`` option
+    (``lvs_form.MIMCAP_CURATED_OPTION``, ``cap_mim_2f0_m4m5_noshield``) --
+    the ``2f0`` flavour, which the renderer maps onto ``cap_mim_2f0fF``
+    (issue #680). So the renderer maps only that flavour: a ``cap_mim_*``
+    token naming any other flavour, in either spelling, would compare a
+    class the run never registers -- the same undiagnosed-mismatch end
+    state -- and is a loud error rather than a silently mapped or
+    passed-through token.
     """
 
     def test_the_pinned_flavour_maps_to_its_registered_class(self):
@@ -193,10 +198,11 @@ class MimcapModelTokenTests(unittest.TestCase):
                     f"XC1 A B {symbol} c_width=5u c_length=5u m=1\n"
                 )
                 self.assertEqual(count, 1)
-                self.assertTrue(out.startswith("C1 A B cap_mim_2f0fF l=5u "), out)
+                self.assertTrue(out.startswith("C1 A B cap_mim_2f0fF c_length=5u "), out)
 
     def test_a_flavour_the_run_does_not_register_is_a_loud_error(self):
-        """The run's ``mim_cap=2`` switch registers only ``cap_mim_2f0fF``.
+        """The run's ``mim_cap=cap_mim_2f0_m4m5_noshield`` option registers
+        only the ``2f0`` flavour.
         A 1f0/1f5 token would map "successfully" to a class the deck never
         extracts -- the well-formed WRONG verdict with no rule-level
         diagnosis the loud error exists to prevent (issue #680) -- in symbol
@@ -219,7 +225,7 @@ class MimcapModelTokenTests(unittest.TestCase):
             "XC1 A B cap_mim_2f0fF c_width=5u c_length=5u m=1\n"
         )
         self.assertEqual(count, 1)
-        self.assertEqual(out, "C1 A B cap_mim_2f0fF l=5u w=5u m=1\n")
+        self.assertEqual(out, "C1 A B cap_mim_2f0fF c_length=5u c_width=5u m=1\n")
 
     def test_a_non_mim_capacitor_needs_no_mapping(self):
         """``moscap_extraction.lvs`` registers classes named after the
@@ -229,7 +235,29 @@ class MimcapModelTokenTests(unittest.TestCase):
             "XC1 A B cap_nmos_03v3 c_width=5u c_length=5u m=1\n"
         )
         self.assertEqual(count, 1)
-        self.assertEqual(out, "C1 A B cap_nmos_03v3 l=5u w=5u m=1\n")
+        self.assertEqual(out, "C1 A B cap_nmos_03v3 c_length=5u c_width=5u m=1\n")
+
+    def test_the_rejection_names_the_deck_option_the_run_actually_pins(self):
+        """The fix a schematic author is told to make has to be one that
+        exists (issue #1085).
+
+        Both rejections used to cite a numeric ``mim_cap=2`` deck switch the
+        raw PDK runset took. Since #984 the only LVS route is ``klt lvs``,
+        whose request pins ``deck_options.mim_cap`` to a class name -- the
+        same value ``build_klt_lvs_request`` sends, so the diagnostic and the
+        request cannot drift apart.
+        """
+        for symbol in ("cap_mim_1f0fF", "cap_mim_2p0fF"):
+            with self.subTest(symbol=symbol):
+                with self.assertRaises(lvs_form.LvsFormError) as caught:
+                    lvs_form.rewrite_passives(
+                        f"XC1 A B {symbol} c_width=5u c_length=5u m=1\n"
+                    )
+                message = str(caught.exception)
+                self.assertIn(
+                    f"mim_cap={lvs_form.MIMCAP_CURATED_OPTION}", message
+                )
+                self.assertNotIn("mim_cap=2", message)
 
     def test_an_unmappable_mim_flavour_is_a_loud_error(self):
         """A ``cap_mim_*`` token the mapping cannot parse would compare an

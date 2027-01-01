@@ -32,7 +32,7 @@ elements the deck's own ``SubcircuitModelsReader`` delegate understands
 (``libs.tech/klayout/tech/lvs/rule_decks/custom_classes.lvs``)::
 
     Rbias NBIAS RBT VSS ppolyf_u_1k l=1000u w=1u m=1
-    Cc    NZ    OUT     cap_mim_2f0fF l=48u w=48u m=1
+    Cc    NZ    OUT     cap_mim_2f0fF c_length=48u c_width=48u m=1
 
 For the MIM capacitors the model token is rewritten too, and that is not
 cosmetic: KLayout's compare matches device classes BY NAME. The deck's
@@ -46,10 +46,10 @@ is named after the symbol, the *device* after the extraction class --
 ``testing/unit/mimcap_devices/netlist/cap_mim_2f0fF_B_5LM_2p0.cdl`` has
 ``.SUBCKT cap_mim_2f0_m4m5_noshield`` whose device lines read
 ``C... cap_mim_2f0fF ...``. The deck registers one MIM flavour per run,
-selected by its ``mim_cap`` switch, and ``drclvs.py`` pins that switch
-(``MIMCAP_SWITCH``) -- whose case registers exactly ``cap_mim_2f0fF``
-(``MIMCAP_CLASS``). So 2f0 maps, and every other ``cap_mim_*`` token is a
-hard :class:`LvsFormError`, never a mapped or passed-through token --
+and ``drclvs.py`` pins it: the ``mim_cap`` deck option of its ``klt lvs``
+request is ``MIMCAP_CURATED_OPTION``, the ``2f0`` flavour. So 2f0 maps onto
+``cap_mim_2f0fF`` (``MIMCAP_CLASS``), and every other ``cap_mim_*`` token
+is a hard :class:`LvsFormError`, never a mapped or passed-through token --
 whether neither spelling's regex can parse it into a flavour at all, or it
 parses to a flavour other than the pinned ``MIMCAP_FLAVOUR``: a token
 naming a class the run does not register compares as a well-formed wrong
@@ -60,7 +60,7 @@ pinned deck the resistor symbols' names are the registered class names
 under the symbol names too (``rule_decks/moscap_extraction.lvs``), so their
 tokens pass through unchanged.
 
-Only ``l`` and ``w`` are carried over, and that is deliberate rather than
+Only the geometry is carried over, and that is deliberate rather than
 lazy: the delegate registers ``R`` with ``enable_parameter('R', false)`` and
 ``C`` with ``enable_parameter('C', false)``, so **resistance and capacitance
 are not compared at all** -- only the geometry is. Measured on a
@@ -69,6 +69,16 @@ single-resistor vehicle against the PDK deck with the same switches
 while a 10x wrong ``l`` or a 5x wrong ``w`` mismatches. Since the sheet
 resistance is flavour-dependent (issue #312), not having to compute it is a
 feature.
+
+The two families spell that geometry differently, and that too is
+load-bearing: a resistor renders as ``l=``/``w=``, while a capacitor keeps
+the PDK's own ``c_length=``/``c_width=``. ``klt lvs`` -- the flow's only LVS
+route (issue #984) -- reads the reference through its subckt-call
+conversion, which derives a MIM capacitor's compared ``A``/``P`` only from
+the ``c_length``/``c_width`` pair; fed ``l=``/``w=`` it converts with the
+geometry dropped. Resistors read ``l=``/``w=`` either way. The negative
+controls in ``layout/lvs_controls.py`` accept both spellings for that
+reason.
 
 Why here and not in the symbols
 -------------------------------
@@ -109,7 +119,6 @@ __all__ = [
     "LvsFormError",
     "MIMCAP_CLASS",
     "MIMCAP_CURATED_OPTION",
-    "MIMCAP_SWITCH",
     "rewrite_passives",
     "unrendered_device_lines",
 ]
@@ -124,16 +133,20 @@ class LvsFormError(RuntimeError):
 # the line is left alone.
 _PARAM_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(\S*)$")
 
-# (SPICE element letter, the symbol format's width param, its length param).
-# These parameter names come from the PDK symbols' own `format` strings:
+# (SPICE element letter, the symbol format's width param, its length param,
+# the width then the length name the rendered element carries). The input
+# names come from the PDK symbols' own `format` strings:
 #   format="@spiceprefix@name @pinlist @model r_width=@W r_length=@L m=@m"
 #   format="@spiceprefix@name @pinlist @model c_width=@W c_length=@L m=@m"
 # which is every resistor and every capacitor symbol in
 # libs.tech/xschem/symbols/ -- so matching on the parameter names covers the
-# whole family without enumerating flavours.
+# whole family without enumerating flavours. The output names differ per
+# family on purpose: klt's subckt-call reference conversion derives a MIM
+# capacitor's A/P only from `c_length`/`c_width`, while a resistor reads
+# `l`/`w` either way.
 _FAMILIES = (
-    ("R", "r_width", "r_length"),
-    ("C", "c_width", "c_length"),
+    ("R", "r_width", "r_length", "w", "l"),
+    ("C", "c_width", "c_length", "c_width", "c_length"),
 )
 
 # The MIM-capacitor family's *symbol* names are not what the deck's
@@ -144,14 +157,13 @@ _FAMILIES = (
 # cap_mim_<n>f<m>_<metals>_noshield. KLayout's compare matches device
 # classes BY NAME, so the rendered C line has to carry the class name.
 #
-# The deck registers only ONE MIM flavour per run, picked by its $mim_cap
-# switch, and drclvs.py pins that switch: MIMCAP_SWITCH below is the switch
-# value, whose deck case registers exactly MIMCAP_CLASS. That pairing is
-# transcribed here and nowhere else, so the switch drclvs.py passes and the
-# flavour this renderer accepts cannot drift apart (issue #680). A
-# cap_mim_* token naming any other flavour -- in either spelling -- is a
-# hard LvsFormError (see _mimcap_model_token).
-MIMCAP_SWITCH = "2"
+# The deck registers only ONE MIM flavour per run, and drclvs.py pins it:
+# the `mim_cap` deck option of its `klt lvs` request is
+# MIMCAP_CURATED_OPTION below, the MIMCAP_FLAVOUR this renderer maps onto
+# MIMCAP_CLASS. That pairing is transcribed here and nowhere else, so the
+# option drclvs.py passes and the flavour this renderer accepts cannot drift
+# apart (issue #680). A cap_mim_* token naming any other flavour -- in
+# either spelling -- is a hard LvsFormError (see _mimcap_model_token).
 MIMCAP_FLAVOUR = "2f0"
 MIMCAP_CLASS = f"cap_mim_{MIMCAP_FLAVOUR}fF"
 # The same flavour as a *curated klt deck option* value. ``klt extract`` /
@@ -160,8 +172,8 @@ MIMCAP_CLASS = f"cap_mim_{MIMCAP_FLAVOUR}fF"
 # stability -- while this repo's netlists (and the installed PDK's own LVS
 # deck) spell the class ``cap_mim_<n>f<m>fF`` (MIMCAP_CLASS above). The two
 # spellings denote the same drawn device at the same density; transcribing
-# the curated value here keeps the third spelling of the same pairing in the
-# one place the other two already live. The divergence itself is
+# the curated value here keeps both spellings of the one flavour in the one
+# place, keyed on MIMCAP_FLAVOUR. The divergence itself is
 # 2AMLogic/klayout-tools#7031.
 MIMCAP_CURATED_OPTION = f"cap_mim_{MIMCAP_FLAVOUR}_m4m5_noshield"
 _MIMCAP_CLASS_RE = re.compile(r"^cap_mim_(\d+f\d+)fF$")
@@ -175,11 +187,11 @@ def _mimcap_model_token(model: str, line: str) -> str:
     registers their classes under the symbol names themselves
     (``rule_decks/moscap_extraction.lvs``: ``cap_nmos_03v3`` & co).
 
-    The MIM run registers exactly one flavour: the ``mim_cap`` switch
-    drclvs.py pins (``MIMCAP_SWITCH``) selects the deck case that registers
-    ``MIMCAP_CLASS``. So a ``cap_mim_*`` token naming any other flavour --
-    in symbol or in class spelling -- is a hard ``LvsFormError``: mapped or
-    passed through, it would name a class the run never registers.
+    The MIM run registers exactly one flavour: drclvs.py pins the deck's
+    ``mim_cap`` option to ``MIMCAP_CURATED_OPTION`` (``2f0``), the flavour
+    ``MIMCAP_CLASS`` spells. So a ``cap_mim_*`` token naming any other
+    flavour -- in symbol or in class spelling -- is a hard ``LvsFormError``:
+    mapped or passed through, it would name a class the run never registers.
     """
     if not model.startswith("cap_mim_"):
         return model
@@ -195,21 +207,23 @@ def _mimcap_model_token(model: str, line: str) -> str:
             "mismatch with no rule-level diagnosis:\n"
             f"    {line}\n"
             f"  Set the instance's `model=` to the flavour this flow "
-            f"registers ({MIMCAP_CLASS}, deck switch mim_cap={MIMCAP_SWITCH}), "
+            f"registers ({MIMCAP_CLASS}; klt deck option "
+            f"mim_cap={MIMCAP_CURATED_OPTION}), "
             "or extend the extraction deck for the new flavour."
         )
     if match.group(1) != MIMCAP_FLAVOUR:
         raise LvsFormError(
             f"capacitor model token {model!r} names the cap_mim flavour "
             f"{match.group(1)!r}, but this run registers only {MIMCAP_CLASS} "
-            f"(the deck's mim_cap={MIMCAP_SWITCH} case, which drclvs.py "
-            "pins; issue #680). Mapped or passed through, it would compare "
-            "a class the deck never extracts: the compare would report a "
-            "well-formed mismatch with no rule-level diagnosis:\n"
+            f"(the klt deck option mim_cap={MIMCAP_CURATED_OPTION}, which "
+            "drclvs.py pins; issue #680). Mapped or passed through, it would "
+            "compare a class the deck never extracts: the compare would report "
+            "a well-formed mismatch with no rule-level diagnosis:\n"
             f"    {line}\n"
             f"  Set the instance's `model=` to a {MIMCAP_FLAVOUR} MIM "
-            "capacitor -- the flavour this flow's pinned switch selects -- "
-            "or change the pinned switch and the registered flavour with it."
+            "capacitor -- the flavour this flow's pinned deck option "
+            "selects -- or change the pinned option and the registered "
+            "flavour with it."
         )
     return MIMCAP_CLASS
 
@@ -222,13 +236,14 @@ def _split_params(tokens: list[str]) -> tuple[list[str], list[str]]:
     return tokens, []
 
 
-def _rewrite_line(line: str, cap_pdk_params: bool = False) -> str | None:
+def _rewrite_line(line: str) -> str | None:
     """Return the LVS-form rendering of ``line``, or None to leave it alone.
 
-    ``cap_pdk_params`` renders a capacitor's geometry as the PDK's own
-    ``c_length=``/``c_width=`` instead of ``l=``/``w=``: klt's subckt-call
-    reference conversion only derives a MIM capacitor's A/P from the former
-    (the latter converts with the geometry dropped).
+    A resistor's geometry renders as ``l=``/``w=``; a capacitor's keeps the
+    PDK's own ``c_length=``/``c_width=``, because klt's subckt-call
+    reference conversion derives a MIM capacitor's compared ``A``/``P`` only
+    from the latter (fed ``l=``/``w=`` it converts with the geometry
+    dropped).
     """
     tokens = line.split()
     if not tokens or tokens[0][:1] not in ("X", "x"):
@@ -252,7 +267,7 @@ def _rewrite_line(line: str, cap_pdk_params: bool = False) -> str | None:
         values[key] = match.group(2)
         order.append(key)
 
-    for letter, width_key, length_key in _FAMILIES:
+    for letter, width_key, length_key, width_name, length_name in _FAMILIES:
         if width_key in values and length_key in values:
             break
     else:
@@ -284,9 +299,6 @@ def _rewrite_line(line: str, cap_pdk_params: bool = False) -> str | None:
         for key in order
         if key not in (width_key, length_key)
     ]
-    length_name, width_name = ("l", "w")
-    if cap_pdk_params and letter == "C":
-        length_name, width_name = ("c_length", "c_width")
     return " ".join(
         [
             name, *nets, model,
@@ -297,7 +309,7 @@ def _rewrite_line(line: str, cap_pdk_params: bool = False) -> str | None:
     )
 
 
-def rewrite_passives(text: str, cap_pdk_params: bool = False) -> tuple[str, int]:
+def rewrite_passives(text: str) -> tuple[str, int]:
     """Rewrite every simulation-form passive line in ``text``.
 
     Returns ``(text, count)`` where ``count`` is how many lines were
@@ -307,7 +319,7 @@ def rewrite_passives(text: str, cap_pdk_params: bool = False) -> tuple[str, int]
     out: list[str] = []
     count = 0
     for line in text.splitlines():
-        rewritten = _rewrite_line(line, cap_pdk_params)
+        rewritten = _rewrite_line(line)
         if rewritten is None:
             out.append(line)
         else:

@@ -169,8 +169,10 @@ def _dimension_token_re(param: str) -> re.Pattern[str]:
 
 
 W_TOKEN_RE = _dimension_token_re("W")
-# `l=` (primitive form) or the PDK capacitor spelling `c_length=` that the
-# klt route's reference carries (layout/lvs_form.py, cap_pdk_params).
+# `l=` (the resistor spelling layout/lvs_form.py renders) or the PDK
+# capacitor spelling `c_length=` the same renderer puts on every capacitor:
+# klt's subckt-call reference conversion only derives a MIM capacitor's A/P
+# from that pair, so the two families differ on purpose.
 L_TOKEN_RE = _dimension_token_re("(?:c_length|l)")
 
 
@@ -284,7 +286,11 @@ PASSIVE_ELEMENTS = {"R": "resistor", "C": "capacitor"}
 
 
 def _passive_line(text: str, letter: str) -> tuple[str, list[str]] | None:
-    """First primitive ``letter`` element line carrying an ``l=`` parameter."""
+    """First primitive ``letter`` element line carrying a length parameter.
+
+    ``l=`` for a resistor, ``c_length=`` for a capacitor -- whichever
+    ``L_TOKEN_RE`` accepts first on the line.
+    """
     for line in text.splitlines():
         tokens = line.split()
         if len(tokens) < 4 or tokens[0][:1].upper() != letter:
@@ -314,8 +320,8 @@ def control_passive(letter: str):
 
     def mutate(text: str) -> str:
         missing = (
-            f"no primitive {letter} element line with an `l=` parameter "
-            "in the exported netlist"
+            f"no primitive {letter} element line with an `l=`/`c_length=` "
+            "parameter in the exported netlist"
         )
         found = _passive_line(text, letter)
         if found is None:

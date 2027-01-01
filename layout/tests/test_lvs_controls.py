@@ -201,12 +201,15 @@ class PassiveControlTests(unittest.TestCase):
 # One FET and one of each passive, in the LVS form stage 2 produces -- the
 # MIM cap carries the device class the deck's extraction registers
 # (rule_decks/mimcap_extraction.lvs), which lvs_form.py maps the exported
-# symbol-name token to.
+# symbol-name token to, and each passive carries its family's own geometry
+# spelling (`l=`/`w=` for the resistor, the PDK's `c_length=`/`c_width=`
+# for the capacitor): the same device lines as the committed
+# layout/passives/netlist/drclvs_passives.spice.
 NETLIST = """\
 .subckt cell D G S VSS RP RM CT CB
 M1 D G S VSS nfet_03v3 L=0.28u W=6u nf=2 m=1
 R1 RM RP VSS ppolyf_u_1k l=10u w=1u m=1
-C1 CT CB cap_mim_2f0fF l=20u w=20u m=1
+C1 CT CB cap_mim_2f0fF c_length=20u c_width=20u m=1
 .ends
 """
 
@@ -278,14 +281,23 @@ class ControlSetTests(unittest.TestCase):
         out = mutate(NETLIST)
         self.assertIn("R1 RM RP VSS ppolyf_u_1k l=20u w=1u m=1", out)
         # the capacitor and the FET are untouched
-        self.assertIn("C1 CT CB cap_mim_2f0fF l=20u w=20u m=1", out)
+        self.assertIn("C1 CT CB cap_mim_2f0fF c_length=20u c_width=20u m=1", out)
         self.assertIn("M1 D G S VSS nfet_03v3 L=0.28u W=6u nf=2 m=1", out)
 
     def test_the_capacitor_control_doubles_only_the_capacitor_length(self):
+        """On the ``c_length=`` card stage 2 writes for every capacitor.
+
+        The control keys on the length token whichever spelling it wears
+        (``L_TOKEN_RE``) and re-spells it as found: only the length doubles,
+        the width is left alone, and the resistor's ``l=`` is not touched.
+        """
         mutate = drclvs.build_controls(NETLIST)["passive-c"].mutate
         out = mutate(NETLIST)
-        self.assertIn("C1 CT CB cap_mim_2f0fF l=40u w=20u m=1", out)
+        self.assertIn("C1 CT CB cap_mim_2f0fF c_length=40u c_width=20u m=1", out)
+        self.assertNotIn("c_length=20u", out)
+        self.assertNotIn("c_width=40u", out)
         self.assertIn("R1 RM RP VSS ppolyf_u_1k l=10u w=1u m=1", out)
+        self.assertIn("M1 D G S VSS nfet_03v3 L=0.28u W=6u nf=2 m=1", out)
 
     def test_the_topology_control_still_shorts_gate_to_drain(self):
         out = drclvs.control_topology(NETLIST)
