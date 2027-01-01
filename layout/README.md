@@ -213,11 +213,14 @@ XCc    NZ OUT       cap_mim_2f0_m3m4_noshield c_width=48u c_length=48u m=1
 ```
 
 `layout/lvs_form.py` renders those as the primitive elements the deck's own
-SPICE reader delegate understands, carrying `l` and `w` across faithfully:
+SPICE reader delegate understands, carrying the geometry across faithfully:
+`l` and `w` for a resistor, and for a capacitor the PDK's own `c_length` and
+`c_width` — the pair `klt lvs`'s subckt-call reference conversion derives a
+MIM capacitor's `A`/`P` from (`l`/`w` converts with the geometry dropped):
 
 ```
 Rbias NBIAS RBT VSS ppolyf_u_1k l=1000u w=1u m=1
-Cc    NZ OUT       cap_mim_2f0fF l=48u w=48u m=1
+Cc    NZ OUT       cap_mim_2f0fF c_length=48u c_width=48u m=1
 ```
 
 and, for the MIM capacitors, it also maps the **model token**: the deck's
@@ -229,8 +232,10 @@ the cell mismatches with no rule-level diagnosis (issue #642). The flavour
 `<n>f<m>` is common to both spellings, so the mapping is keyed on it, and it
 mirrors the PDK's own LVS regression netlists, where the *subcircuit* is
 named after the symbol and the *device* after the class. But the deck
-registers only one MIM flavour per run (`2f0`, the `mim_cap` switch
-`drclvs.py` pins), so that flavour alone maps: any other `cap_mim_*` token
+registers only one MIM flavour per run (`2f0`: `drclvs.py` pins the curated
+deck's `mim_cap` option to `cap_mim_2f0_m4m5_noshield`,
+`lvs_form.MIMCAP_CURATED_OPTION`), so that flavour alone maps: any other
+`cap_mim_*` token
 is a hard `LvsFormError`, never a silently passed-through token -- whether
 no spelling of it can be parsed into a flavour at all, or it names a
 flavour other than the pinned one (issue #680). Resistors need no mapping

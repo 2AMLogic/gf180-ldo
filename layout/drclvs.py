@@ -279,11 +279,14 @@ def export_netlist(pdk: Pdk, spec: CellSpec, outdir: Path) -> str:
     # The PDK's passive symbols carry no `lvs_format`, so `lvs_netlist 1`
     # leaves every resistor and capacitor in xschem's simulation form even
     # when the FETs come out right (issue #313). Render those as the
-    # primitive R/C elements the LVS deck's SPICE reader delegate wants.
+    # primitive R/C elements the LVS deck's SPICE reader delegate wants:
+    # resistors with `l=`/`w=`, capacitors with the PDK's own
+    # `c_length=`/`c_width=` -- the pair klt's subckt-call reference
+    # conversion derives a MIM capacitor's A/P from.
     # This runs BEFORE the SIM_FORM_RE guard on purpose: whatever
     # rewrite_passives() declined to touch is still a hard failure below.
     try:
-        text, rewritten = rewrite_passives(text, cap_pdk_params=True)
+        text, rewritten = rewrite_passives(text)
     except LvsFormError as exc:
         raise StageError(f"{exc}\n--- exported ---\n{text}") from exc
 
