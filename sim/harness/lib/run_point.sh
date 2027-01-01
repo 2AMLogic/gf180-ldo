@@ -27,7 +27,8 @@
 #   source "$REPO_ROOT/sim/harness/lib/run_point.sh"
 #   harness_run_point <template> <corner_id> <deck> <log> [KEY=VALUE ...]
 #
-# Substitutes @KEY@ -> VALUE for each KEY=VALUE pair (in the order given)
+# Expands a standalone @MODEL_PREAMBLE@ line from the harness fragment,
+# then substitutes @KEY@ -> VALUE for each KEY=VALUE pair (in the order given)
 # into <template>, writes the result to <deck>, and runs `ngspice -b` on
 # it with output captured to <log>. The log is then checked against
 # $FATAL_LOG_PATTERN, which the caller must have exported (single source
@@ -131,7 +132,18 @@ harness_run_point() {
     val="${kv#*=}"
     args+=("-e" "s|@${key}@|${val}|g")
   done
-  sed "${args[@]}" "$tmpl" > "$deck"
+  local preamble="$_RUN_POINT_REPO_ROOT/sim/harness/model_preamble.spice.in"
+  # sed's r command silently skips unreadable files. A marked deck must
+  # never reach ngspice without its models and DR-0025 pin.
+  if [[ ! -r "$preamble" ]] && grep -Fxq '@MODEL_PREAMBLE@' "$tmpl"; then
+    echo "FATAL: cannot read model preamble $preamble" >&2
+    return 1
+  fi
+  (
+    set -o pipefail
+    sed -e "/^@MODEL_PREAMBLE@$/r $preamble" -e '/^@MODEL_PREAMBLE@$/d' "$tmpl" |
+      sed -e '' "${args[@]}" > "$deck"
+  ) || return 1
 
   if ! ngspice -b "$deck" > "$log" 2>&1; then
     echo "FATAL: ngspice failed on $corner_id (see $log)" >&2

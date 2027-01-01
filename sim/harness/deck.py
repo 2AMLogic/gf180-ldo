@@ -30,12 +30,9 @@ differed only in message text, and one of them named a single cell
 ``design/netlist.py --check`` verifies *every* ``design/*.sch`` cell -- so a
 stale sub-cell was reported under the wrong file name.
 
-**The bash benches are deliberately not routed through here.** The three
-``run.sh`` drivers substitute with ``sed`` and get their corner sections from
-``sim/harness/lib/corner_sections.sh`` (issue #207's equivalent consolidation
-on that side); they have their own single implementation already, and shelling
-a Python renderer out per PVT point inside their ``xargs -P`` fan-out would
-cost a process per point for nothing.
+The standalone bash benches share ``model_preamble.spice.in`` with
+:func:`render_file`. Their driver in ``lib/run_point.sh`` expands the same
+marker before substituting tokens with ``sed``.
 """
 
 from __future__ import annotations
@@ -85,8 +82,12 @@ def render(text: str, subs: dict[str, str], *, source: str = "template") -> str:
 
 def render_file(path: Path | str, subs: dict[str, str], *,
                 source: str = "template") -> str:
-    """:func:`render` the template at *path*."""
-    return render(Path(path).read_text(), subs, source=source)
+    """Expand a standalone ``@MODEL_PREAMBLE@`` line, then render the template."""
+    text = Path(path).read_text()
+    fragment = Path(__file__).with_name("model_preamble.spice.in")
+    text = re.sub(r"^@MODEL_PREAMBLE@$", lambda _: fragment.read_text().removesuffix("\n"),
+                  text, flags=re.MULTILINE)
+    return render(text, subs, source=source)
 
 
 def pvt_subs(pdk, corner, temp_c: float, vdd: float, netlist: Path | str) -> dict[str, str]:
