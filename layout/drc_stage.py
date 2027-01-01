@@ -114,6 +114,31 @@ def native_drc_deck_vars(pdk: Pdk) -> dict[str, str]:
     }
 
 
+def _native_deck_args(
+    pdk: Pdk, deck_vars: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """The native deck as ``klt drc`` arguments: ``(deck, switches)``.
+
+    Stage 4 names the deck twice -- ``list_rule_categories`` lists what it
+    declares, ``run_pdk_drc`` runs it on the layout -- and the category
+    assertion is only sound when both name the same deck under the same
+    switches. So the engine, the deck path and the ``--deck-var`` rendering
+    are built here and nowhere else: a change to any of them reaches the
+    listing and the run together.
+
+    Two lists rather than one because the run carries its ``--top``
+    selection between the deck and its switches.
+    """
+    deck = [
+        "--engine", "klayout",
+        "--deck-file", str(pdk.klayout_dir / "drc" / "gf180mcu.drc"),
+    ]
+    switches: list[str] = []
+    for key, value in deck_vars.items():
+        switches += ["--deck-var", f"{key}={value}"]
+    return deck, switches
+
+
 def list_rule_categories(pdk: Pdk, deck_vars: dict[str, str], out: Path) -> list[str]:
     """The rule categories the PDK's DRC deck *declares* under these vars.
 
@@ -124,14 +149,13 @@ def list_rule_categories(pdk: Pdk, deck_vars: dict[str, str], out: Path) -> list
     assertion that keeps a zero-category (or swapped-category) deck run a
     hard error rather than a clean pass.
     """
+    deck, switches = _native_deck_args(pdk, deck_vars)
     cmd = [
         "klt", "drc",
-        "--engine", "klayout",
-        "--deck-file", str(pdk.klayout_dir / "drc" / "gf180mcu.drc"),
+        *deck,
+        *switches,
+        "--list-rule-categories", "--format", "text",
     ]
-    for key, value in deck_vars.items():
-        cmd += ["--deck-var", f"{key}={value}"]
-    cmd += ["--list-rule-categories", "--format", "text"]
     proc = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO_ROOT)
     if proc.returncode != 0:
         raise StageError(
@@ -173,15 +197,12 @@ def run_pdk_drc(
 
     rel_gds = repo_arg(gds)
     rel_out = repo_arg(out_json)
+    deck, switches = _native_deck_args(pdk, deck_vars)
     cmd = [
         "klt", "drc", str(rel_gds),
-        "--engine", "klayout",
-        "--deck-file", str(pdk.klayout_dir / "drc" / "gf180mcu.drc"),
+        *deck,
         "--top", spec.top_cell,
-    ]
-    for key, value in deck_vars.items():
-        cmd += ["--deck-var", f"{key}={value}"]
-    cmd += [
+        *switches,
         "--expect-rule-categories-file", str(repo_arg(manifest)),
         "--timeout-s", "900",
         "--format", "json", "-o", str(rel_out),
