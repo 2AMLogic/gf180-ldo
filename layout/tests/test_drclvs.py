@@ -236,6 +236,20 @@ class RunPdkDrcKltTests(unittest.TestCase):
                 switches[key] = value
         return switches
 
+    @staticmethod
+    def deck_args_of(cmd: list[str]) -> list[tuple[str, str]]:
+        """The deck a ``klt drc`` command names -- engine, deck path and
+        every ``--deck-var`` -- as ``(flag, value)`` pairs in emitted order.
+
+        A list, where ``deck_vars_of`` is a dict: a repeated flag or a
+        reordered switch is a different deck configuration here.
+        """
+        return [
+            (arg, cmd[index + 1])
+            for index, arg in enumerate(cmd)
+            if arg in ("--engine", "--deck-file", "--deck-var")
+        ]
+
     def test_drives_the_pdk_deck_through_klt(self):
         captured, result = self.run_stage4()
         deck_run = captured["cmds"][-1]
@@ -247,6 +261,30 @@ class RunPdkDrcKltTests(unittest.TestCase):
         deck_file = deck_run[deck_run.index("--deck-file") + 1]
         self.assertTrue(deck_file.endswith("/drc/gf180mcu.drc"), deck_file)
         self.assertEqual(result["deck"], "gf180mcu.drc")
+
+    def test_the_listing_and_the_run_name_the_same_deck_and_switches(self):
+        # The category assertion compares the run against a listing of the
+        # same deck under the same switches, so the two `klt drc` commands
+        # must agree on the engine, the deck path and the ordered deck vars.
+        captured, _ = self.run_stage4()
+        listing, deck_run = captured["cmds"]
+        self.assertIn("--list-rule-categories", listing)
+        self.assertIn("--expect-rule-categories-file", deck_run)
+
+        deck_args = self.deck_args_of(deck_run)
+        self.assertEqual(self.deck_args_of(listing), deck_args)
+
+        # ...and that shared configuration is the whole one: one engine, one
+        # deck path, then exactly stage 4's deck vars, rendered in order.
+        (engine, engine_value), (deck_file, deck_path), *switches = deck_args
+        self.assertEqual((engine, engine_value), ("--engine", "klayout"))
+        self.assertEqual(deck_file, "--deck-file")
+        self.assertTrue(deck_path.endswith("/drc/gf180mcu.drc"), deck_path)
+        expected = drclvs.native_drc_deck_vars(fake_pdk(Path("unused")))
+        self.assertEqual(
+            switches,
+            [("--deck-var", f"{key}={value}") for key, value in expected.items()],
+        )
 
     def test_the_run_selects_the_top_cell_and_writes_the_report(self):
         captured, result = self.run_stage4()
